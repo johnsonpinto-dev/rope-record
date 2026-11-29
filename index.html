@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Rope Record Checklist</title>
+<meta name="description" content="Site checklist of rope data and MRT calibration, with mistake checks. Works offline.">
+<meta name="theme-color" content="#002050">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Rope Record Checklist">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="format-detection" content="telephone=no">
+<link rel="stylesheet" href="styles.css">
+<script src="version.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script type="module" src="app.js"></script>
+<script type="module" src="calculator.js"></script>
+</head>
+<body>
+<div class="banner" role="note">Site checklist – not a report</div>
+<header>
+  <button type="button" id="menu" class="menu" aria-label="Records">☰</button>
+  <div class="hd"><img class="logo" src="icons/acumen-logo.png" alt="Acumen Safety" width="1216" height="239"><h1>Rope Record Checklist</h1><p id="where">Acumen MRT</p></div>
+</header>
+
+<main>
+  <section id="calc" hidden>
+    <div id="cWarn" class="cwarn" role="region" aria-label="Warnings" hidden></div>
+    <h2>Set-up calculator</h2>
+    <p class="intro">Rope details in – LMA and LF set-up values out, each with its working and source. Start the record from here: your answers carry into it and are not asked again.</p>
+    <div id="cIn"></div>
+    <h2>Results</h2>
+    <div id="cOut"></div>
+    <div class="big2 start"><button type="button" class="p" data-start="site">Start the site record</button><button type="button" class="p alt" data-start="reference">Start a reference-rope record</button></div>
+    <button type="button" id="toForm" class="wide">Records on this phone</button>
+  </section>
+
+  <section id="home" hidden>
+    <h2>New record</h2>
+    <p>Both open the set-up calculator first; its answers start the record.</p>
+    <div class="big2">
+      <button type="button" id="newsite" class="p">Site rope</button>
+      <button type="button" id="newref" class="p alt">Reference rope</button>
+    </div>
+    <button type="button" id="cont" class="wide" hidden>Continue</button>
+    <button type="button" id="install" class="wide" hidden>Install the app on this phone</button>
+    <button type="button" id="aboutBtn" class="wide">About – procedure and sources</button>
+    <h2>Records on this phone</h2>
+    <ul id="list" class="recs"></ul>
+    <div id="all" class="row" hidden>
+      <button type="button" id="allcsv">Download all as CSV</button>
+      <button type="button" id="allshare">Share all</button>
+    </div>
+  </section>
+
+  <section id="about" hidden>
+    <h2>About</h2>
+    <div id="aboutBody"></div>
+    <button type="button" id="aboutBack" class="wide">Back</button>
+  </section>
+
+  <section id="qr" class="qr" hidden>
+    <h2 id="qrTitle"></h2>
+    <p class="qrhelp">Open Kuzo › Import from phone (QR) and point the camera at the codes. One code per screen; Kuzo reads them in any order.</p>
+    <p id="qrPart" class="qrpart"></p>
+    <div id="qrCode" class="qrcode"></div>
+    <div class="row qrbtns"><button type="button" id="qrPrev">Previous</button><button type="button" id="qrNext" class="p">Next</button></div>
+    <div class="row qrbtns"><button type="button" id="qrAuto"></button><button type="button" id="qrClose">Close</button></div>
+  </section>
+
+  <section id="form" hidden>
+    <nav id="steps" class="steps" aria-label="Steps"></nav>
+    <div id="probs" class="probs" hidden></div>
+    <h2 id="title"></h2>
+    <div id="accept" class="acc"></div>
+    <div id="top"></div>
+    <div id="fields"></div>
+    <div id="live" aria-live="polite"></div>
+    <p id="msg" class="msg" role="status" hidden></p>
+  </section>
+
+  <footer><span id="ver"></span><br>Records stay on this phone. Calculations are a site aid – the report is made in the office.</footer>
+</main>
+
+<div id="bar" class="bar" hidden>
+  <p id="need" class="need"></p>
+  <div class="btns">
+    <button type="button" id="back">Back</button>
+    <button type="button" id="next" class="p">Next</button>
+    <button type="button" id="save" class="p" hidden>Save record</button>
+    <button type="button" id="share" class="p alt" hidden>Share</button>
+  </div>
+</div>
+<div id="modal" class="modal" hidden></div>
+</body>
+</html>
