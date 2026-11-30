@@ -716,6 +716,9 @@ export function checks(rec, c = compute(rec)) {
   const isZero = (k) => raw(k) !== "" && num(rec[k]) === 0;
   const ZSRC = "Rope Record rule: blank = not available (PRO-AIC-0608 A3: a value is never assumed)";
 
+  // 1.10.0 (owner 30-Nov-2026): the date and time of the inspection on site cannot be later than now (or the save)
+  { const t = inspDate(rec), ref = rec.savedAt ? new Date(rec.savedAt) : new Date();
+    if (t && t.getTime() > ref.getTime() + 10 * 60000) add("amber", "insp-later", "insp_at", "job", `Date and time of inspection on site (${raw("insp_at").replace("T", " ")}) is later than ${rec.savedAt ? "the save" : "now"}.`, "Set the date and time the rope was inspected on site.", INSP_SRC); }
   for (const [k, lab] of Object.entries(ZERO_FIELDS)) if (isZero(k)) add("red", "zero-" + k, k, SCREEN_OF[k] || "rope", `${lab}: 0 typed.`, "Leave the box blank if the value is not available – never type 0.", ZSRC);
   // diameter (B2) - 1.8.0 item 4: against d_ref, or the as-made diameter on the certificate; the nominal for information
   // only. Amber advice only - never red, never blocks Save.
@@ -914,6 +917,187 @@ export function condDiameter(rec, e) {
   return { mean: m, change: dd && dd.base && dd.pct != null ? `${dd.kind === "increase" ? "+" : dd.kind === "decrease" ? "−" : ""}${r1(dd.pct, dd.kind === "decrease" ? 2 : 1)} % on the ${dd.base.label} ${dd.base.v} mm` : null, text: dd ? dd.text : "" };
 }
 
+// =============================================================================================
+// 1.10.0 (owner's brief 30-Nov-2026)
+// =============================================================================================
+// Site photos (ruled): a few standard photos plus any number more, each with its position along the rope (m, from the
+// section's datum) - or "not a place on the rope" (a certificate, a display) - and a short note. Kept like the condition
+// photos (picture in the phone's IndexedDB, the record keeps id, kind, position, note, size). Carried in the Kuzo file
+// (site_photos[], with the picture) so Kuzo can place each on the graph and the report; each also given as its own .jpg.
+// The standard set (owner Q-R4, 30-Nov-2026): rope tag / certificate once per rope; head fitted and the basic
+// unit's display for each section.
+export const PHOTO_SRC = "Owner's brief 30-Nov-2026 (site photos); PRO-AIC-0608 §8";
+export const PHOTO_KINDS = [
+  { key: "rope_tag", label: "Rope tag or certificate", onRope: false, first: true, hint: "the rope's tag, reel label or certificate page" },
+  { key: "head_fitted", label: "Head fitted on the rope", onRope: true, hint: "the head on the rope, its position along the rope" },
+  { key: "bu_display", label: "Basic unit display – settings as set", onRope: false, hint: "the unit's screen showing the air value / threshold set" },
+];
+export const PHOTO_OTHER = "other";
+export const PHOTO_NOTE_MAX = 200;
+export const photoKindLabel = (k) => (PHOTO_KINDS.find((x) => x.key === k) || { label: "Another photo" }).label;
+export const photoKindsFor = (n) => PHOTO_KINDS.filter((k) => !k.first || n === 1);
+export const photosOf = (rec, n) => (Array.isArray(rec.photos) ? rec.photos : []).filter((p) => p && p.sec === n)
+  .slice().sort((a, b) => (PHOTO_KINDS.findIndex((k) => k.key === a.kind) + 1 || 99) - (PHOTO_KINDS.findIndex((k) => k.key === b.kind) + 1 || 99) || (num(a.at) ?? 1e9) - (num(b.at) ?? 1e9));
+export function sitePhotoProblems(p) {
+  const out = [], at = String(p.at ?? "").trim(), x = num(p.at), note = String(p.note ?? "").trim();
+  if (!p.off) { if (at === "") out.push(["at", "Position along the rope is needed – or tick 'not a place on the rope'."]);
+    else if (x == null) out.push(["at", "Position along the rope: a number in metres."]);
+    else if (x < 0) out.push(["at", "No minus sign – every distance is measured from the datum in one direction (PRO-AIC-0608 D1)."]); }
+  if (p.kind === PHOTO_OTHER && !note) out.push(["note", "Another photo needs a short note (what it shows)."]);
+  if (note.length > PHOTO_NOTE_MAX) out.push(["note", `Keep the note short – at most ${PHOTO_NOTE_MAX} characters.`]);
+  if (!p.has) out.push(["pic", "Take or add the photo."]);
+  return out;
+}
+export const sitePhotoFileName = (rec, p) => {
+  const base = (rec.type === "reference" ? rec.ref : [rec.jobno, rec.position].filter((x) => String(x || "").trim()).join("_")) || "rope-record";
+  return `${String(base).trim()}_S${p.sec}_${p.off ? "off-rope" : (String(p.at ?? "").trim() || "x") + "m"}_${p.kind}_${p.id}`.replace(/[^A-Za-z0-9_\-.]+/g, "-") + ".jpg";
+};
+export const SITE_PHOTOS_VERSION = 1;
+// values read from a photo that are still as read (a value typed over since is the engineer's own)
+export const photoReadKept = (rec) => Object.entries(rec.fromPhoto || {}).filter(([f, x]) => x && String(rec[f] ?? "") === String(x.value))
+  .map(([f, x]) => ({ field: f, value: String(x.value), photo_id: x.photo || null, line: x.line ?? null, text: String(x.text || ""),
+    ...(x.changed ? { read_value: String(x.read ?? ""), changed_by_engineer: true } : {}) }));
+export function sitePhotosExport(rec, photos) {
+  const N = secCount(rec);
+  return Array.from({ length: N }, (_, k) => photosOf(rec, k + 1)).flat().map((p) => ({
+    id: String(p.id), kind: PHOTO_KINDS.some((k) => k.key === p.kind) ? p.kind : PHOTO_OTHER, kind_label: photoKindLabel(p.kind), section: p.sec,
+    position_m: p.off ? null : num(p.at), on_rope: !p.off, note: KZ_TXT(p.note), file_name: sitePhotoFileName(rec, p),
+    mime: p.mime || "image/jpeg", width_px: p.width ?? null, height_px: p.height ?? null, bytes: p.bytes ?? null, taken_at: p.time || null,
+    data: photos ? photos[p.id] ?? null : null }));
+}
+// Read from photo (1.10.0, item 6 of the owner's brief; kept - owner Q-R2, 30-Nov-2026): the phone reads the text of a photo
+// of the certificate, reel label or rope tag (vendor/ocr, offline, nothing leaves the phone) and these rules pick the
+// values. Each value keeps its source line; nothing fills a box until the engineer taps Accept (owner Q-R7: or changes it first). A letter read as a figure
+// (O/0, I/1, S/5), an unlikely figure or a construction not recognised is marked "check" and left unticked.
+export const PHOTO_READ_FIELDS = { dnom: "Nominal diameter d", d_cert: "Measured (actual) diameter on the certificate", construction: "Construction (as on the certificate)", grade: "Rope grade", part_no: "Part No.", reel_no: "Reel No." };
+export const ROPE_GRADES = [1570, 1770, 1960, 2160, 2360, 2450];
+const fixDigits = (t) => { const f = String(t).replace(/[Oo]/g, "0").replace(/[Il|]/g, "1").replace(/S/g, "5").replace(",", "."); return { v: f, fixed: f !== String(t).replace(",", ".") }; };
+export function readCertText(text, rec = {}) {
+  const lines = String(text || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean), out = [];
+  // matched on a copy with the table bars and brackets the reader puts between a label and its value taken out ("Diameter | 26 mm");
+  // the source line shown to the engineer stays word for word
+  const flat = lines.map((x) => x.replace(/[|{}\[\]]/g, " ").replace(/\s+/g, " ").trim());
+  const findAll = (re, skip) => { const r = []; for (let i = 0; i < lines.length; i++) { if (skip && skip.test(flat[i])) continue; const m = flat[i].match(re); if (m) r.push({ m, line: i + 1, text: lines[i] }); } return r; };
+  const find = (re, skip) => findAll(re, skip)[0] || null;
+  const first = (...tries) => { for (const [re, skip] of tries) { const h = find(re, skip); if (h) return h; } return null; };
+  const put = (field, value, hit, warn = "") => { if (out.some((x) => x.field === field)) return;
+    const now = String(rec[field] ?? "").trim(), replaces = now !== "" && now !== String(value);
+    out.push({ field, label: PHOTO_READ_FIELDS[field], value: String(value), line: hit.line, text: hit.text, warn, replaces: replaces ? now : null, tick: !warn && !replaces && field !== "d_cert" }); };
+  // held certificates (owner Q-R3, 30-Nov-2026): labels as printed - "DIAMETER OF ROPE", "SIZE", "Nominal diameter [mm] 28",
+  // "28MM DIA", "CONST.", "PARTS No.", "PART-NO", "Product Number", "REEL NO. 10 - 34"; a value is cut at the next label
+  const NUM = "([0-9OoIlS|]{1,3}(?:[.,][0-9OoIlS]{1,3})?)";
+  const DLAB = "(?<!(?:actual|measured|wire)\\s{0,3})(?:nominal\\s*(?:rope\\s*)?dia(?:meter|m)?\\.?|dia(?:meter)?\\.?\\s*\\(?nominal\\)?|rope\\s*dia(?:meter)?\\.?|dia(?:meter)?\\s*of\\s*(?:the\\s*)?rope|\\bsize|\\bdia(?:meter)?\\.?)";
+  const NOTD = null;     // the label itself must not be "actual / measured / wire" diameter (look-behind above)
+  // every candidate in page order; the first that is a likely rope diameter wins (a colon read as "1" gives "126 mm")
+  const dAll = [new RegExp(`${DLAB}\\s*[:=\\-]?\\s*${NUM}\\s*,?\\s*mm`, "i"), new RegExp(`${DLAB}\\s*\\(?\\s*mm\\s*\\)?\\s*[:=\\-]?\\s*(?:[iIl!]\\s+)?${NUM}(?![0-9])`, "i"), new RegExp(`(?:^|[^0-9.])${NUM}\\s*mm\\s*dia(?:meter|\\.)?\\b`, "i")]
+    .flatMap((re) => findAll(re, NOTD)).filter((c) => /[0-9]/.test(c.m[1])).sort((a, b) => a.line - b.line)
+    .map((c) => { const d = fixDigits(c.m[1]), x = num(d.v); return { c, d, warn: d.fixed ? "a letter read as a figure – check" : !(x >= 2 && x <= 120) ? "unlikely – check" : "" }; });
+  const dHit = dAll.find((x) => !x.warn) || dAll[0];
+  if (dHit) put("dnom", dHit.d.v, dHit.c, dHit.warn);
+  let h = find(new RegExp(`(?:actual|measured)\\s*(?:rope\\s*)?dia(?:meter|m)?\\.?(?:\\s*(?:of\\s*)?(?:the\\s*)?rope)?\\s*[:=\\-]?\\s*${NUM}\\s*,?\\s*mm`, "i"));
+  if (h && /[0-9]/.test(h.m[1])) { const d = fixDigits(h.m[1]), x = num(d.v), dn = num((out.find((y) => y.field === "dnom") || {}).value ?? rec.dnom);
+    put("d_cert", d.v, h, d.fixed ? "a letter read as a figure – check" : dn && Math.abs(x - dn) > 0.25 * dn ? "far from the nominal – check" : ""); }
+  const cutAt = (t) => String(t).split(/\s{2,}|\s+(?=[A-Za-z][A-Za-z.\/]*(?:\s+[A-Za-z.\/]+){0,2}\s*[:=]\s)|\s+(?=(?:sampling|coating|finish|lub\w*|batch|order|length|date|weight)\b)/i)[0]
+    .replace(/^[^A-Za-z0-9(]+|[\s|'"“”‘’,:;=\-_\/\\=]+$/g, "").replace(/\)\s+\S{1,3}$/, ")").replace(/^[a-z]{1,2}\s+(?=[A-Z0-9])/, "").replace(/\s+[^\s(]$/, "").trim();     // stray marks: "oo XP …", "… P147 I"
+  h = find(/(?:(?:construction(?:\s*of\s*rope)?|type\s*of\s*construction)\s*[:=\-]?|const\.?\s*[:=])\s*(.{3,})$/i);
+  const cv = h ? cutAt(h.m[1]) : "";
+  if (h && /\d/.test(cv)) put("construction", cv, h, parseConstruction(cv) ? "" : "construction not recognised – check");
+  else { const u = find(/(?:^|[^0-9A-Za-z])(\d{1,2}\s*[xX×]\s*[Kk]?\s*\d{1,2}(?:\s*\(\s*\d{1,2}\s*\))?(?:\s*[A-Z]{1,4})?(?:\s*[-–]\s*[A-Z]{2,5})?)/);
+    if (u && parseConstruction(u.m[1].trim())) put("construction", u.m[1].trim(), u, "no 'construction' label on this line – check"); }
+  const G4 = "([0-9OoIlS][,.]?[0-9OoIlS]{3})(?![0-9])";
+  h = first([new RegExp(`(?:rope\\s*grade|tensile\\s*grade(?:\\s+of\\s+[a-z ]{0,20}?)?|grade(?:\\s+of\\s+[a-z ]{0,20}?)?|tensile\\s*strength)\\s*[:=\\-]?\\s*${G4}`, "i")]);
+  if (h) { const d = fixDigits(h.m[1].replace(/[,.]/, "")); put("grade", d.v, h, d.fixed ? "a letter read as a figure – check" : !ROPE_GRADES.includes(num(d.v)) ? "not a usual rope grade – check" : ""); }
+  else { const u = find(new RegExp(`(?:^|[^0-9])(${ROPE_GRADES.join("|")})\\s*N\\s*[\\/']?\\s*(?:mm|sq)`, "i")); if (u) put("grade", u.m[1], u, "no 'grade' label – check it is the rope grade"); }
+  const VAL = "([A-Za-z0-9](?:[A-Za-z0-9\\-\\/.]|:(?=[0-9]))*)";
+  h = find(new RegExp(`(?:\\bparts?|\\bproduct)[\\s\\-]*(?:[nh]o|number|#)\\.?\\s*[:=\\-]?\\s*${VAL}`, "i"));
+  const lead = (v) => v.replace(/^[A-Za-z][.,:](?=[0-9])/, "");     // a stray mark read before the figures ("L.10-32")
+  if (h && /\d/.test(h.m[1])) put("part_no", lead(h.m[1]).replace(/[.\-\/]+$/, ""), h, /product/i.test(h.m[0]) ? "printed as 'Product Number' – check it is the part No." : "");
+  h = find(/(?:reel|drum|coil)\s*(?:no|number|#)\.?\s*[:=\-]?\s*([A-Za-z0-9][A-Za-z0-9\/.\-~]*(?:\s+[-~]\s*[0-9][A-Za-z0-9\/.\-]*|\s*~\s*[0-9][A-Za-z0-9\/.\-]*|\s+-?(?=[0-9])[0-9][A-Za-z0-9\/.\-]*(?=\s*$|\s+[-~]))*)/i);
+  if (h && /\d/.test(h.m[1])) put("reel_no", lead(h.m[1].replace(/\s+/g, "")).replace(/[.\-\/]+$/, ""), h);
+  return out;
+}
+// Before reading (1.10.0, held certificates Q-R3): grey, contrast stretched, and the long ruled lines of tables and forms
+// taken out - the reader skips text boxed in by lines. rgba: the canvas pixels (changed in place), w × h.
+export function ocrClean(px, w, h) {
+  let lo = 255, hi = 0; const g = new Uint8ClampedArray(w * h);
+  for (let i = 0, j = 0; j < g.length; i += 4, j++) { const y = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; g[j] = y; if (y < lo) lo = y; if (y > hi) hi = y; }
+  const k = hi > lo ? 255 / (hi - lo) : 1;
+  for (let j = 0; j < g.length; j++) g[j] = (g[j] - lo) * k;
+  // a line photographed slightly tilted steps from row to row: runs are found on a mask thickened by B px across the
+  // line, and only the dark pixels inside a long run are taken out (text has gaps between letters, so it never makes one)
+  const B = 3, dk = new Uint8Array(w * h); for (let j = 0; j < g.length; j++) dk[j] = g[j] < 110 ? 1 : 0;
+  const thick = (vert) => { const t = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let on = 0; for (let d = -B; d <= B && !on; d++) { const yy = vert ? y + d : y, xx = vert ? x : x + d; if (yy >= 0 && yy < h && xx >= 0 && xx < w && dk[yy * w + xx]) on = 1; } t[y * w + x] = on; }
+    return t; };
+  const wipe = new Uint8Array(w * h), runH = Math.max(40, Math.round(w * 0.12)), runV = Math.max(40, Math.round(h * 0.06));
+  let m = thick(true);
+  for (let y = 0; y < h; y++) { let s = -1; for (let x = 0; x <= w; x++) { const d = x < w && m[y * w + x]; if (d && s < 0) s = x; if (!d && s >= 0) { if (x - s >= runH) for (let q = s; q < x; q++) wipe[y * w + q] = 1; s = -1; } } }
+  m = thick(false);
+  for (let x = 0; x < w; x++) { let s = -1; for (let y = 0; y <= h; y++) { const d = y < h && m[y * w + x]; if (d && s < 0) s = y; if (!d && s >= 0) { if (y - s >= runV) for (let q = s; q < y; q++) wipe[q * w + x] = 1; s = -1; } } }
+  for (let i = 0, j = 0; j < g.length; i += 4, j++) { const v = wipe[j] && dk[j] ? 255 : g[j]; px[i] = px[i + 1] = px[i + 2] = v; }
+  return px;
+}
+export const fromPhotoText = (x) => `read from photo, line ${x.line}: '${x.text}'${x.changed || x.changed_by_engineer ? ` – read as ${x.read ?? x.read_value}, changed by the engineer` : ""}`;
+
+// RR-b: the scan (recording) numbers shown on the basic unit for this section's pass A and pass B - optional; Kuzo can
+// then match each section to its scan files by number instead of by rope order.
+// Date and time of the inspection on site (owner 30-Nov-2026, from Q8): phones are sometimes not allowed on site, so the
+// record may be filled in later at the office. Set by the engineer (filled in with the time the record was started,
+// changeable); carried in the CSV and the Kuzo file. The save time (saved_at) stays as it is.
+export const INSP_SRC = "Owner's answer 30-Nov-2026 (record may be filled in at the office)";
+export const INSP_LABEL = "Date and time of inspection on site";
+export const inspDate = (rec) => { const v = String(rec.insp_at ?? "").trim(); if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)) return null; const d = new Date(v); return isNaN(d) ? null : d; };
+export const inspIso = (rec) => { const d = inspDate(rec); return d ? localIso(d) : null; };
+export const SCAN_HINT = "optional – the recording number the unit shows for this pass; Kuzo matches the section to its scan file by it";
+// owner Q-R6 (30-Nov-2026): scan numbers PER SECTION - pass A and pass B, and "Add pass" for pass C, pass D and so on; the
+// engineer chooses in Kuzo which scans to review. Kept as rs<n>_scan_a, rs<n>_scan_b, rs<n>_scan_c …; rs<n>_scans = passes shown.
+export const SCAN_PASSES = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+export const scanKey = (n, L) => secKey(n, "scan_" + String(L).toLowerCase());
+export const scanCount = (rec, n) => {
+  let c = Math.max(2, Math.min(SCAN_PASSES.length, parseInt(rec[secKey(n, "scans")], 10) || 2));
+  for (let i = c; i < SCAN_PASSES.length; i++) if (String(rec[scanKey(n, SCAN_PASSES[i])] ?? "").trim() !== "") c = i + 1;     // never hide a typed pass
+  return c;
+};
+export const scanNumbers = (rec, n) => Array.from({ length: scanCount(rec, n) }, (_, i) => ({ pass: SCAN_PASSES[i], scan_number: KZ_TXT(rec[scanKey(n, SCAN_PASSES[i])]) }));
+
+// Equipment register AIC-0608-E (owner's ruling Q1, 30-Nov-2026): the full register is served ENCRYPTED (register.enc.json,
+// AES-GCM; key from the company passcode with PBKDF2) - the public site serves only scrambled data. The phone keeps the
+// key once the passcode has been typed; the app then hands the opened register here (setRegister) and the head model,
+// serial and basic unit fill themselves, offline. Typing by hand still works. Until it is opened: as 1.9.0 (typed).
+let REG = null;
+export const setRegister = (r) => { REG = r && Array.isArray(r.heads) ? r : null; };
+export const registerData = () => REG;
+export const REG_NAME = "register AIC-0608-E";
+const regHead = (model) => (REG ? REG.heads.find((h) => h.model === model) || null : null);
+export const regModelsFor = (D) => (REG && D > 0 ? REG.heads.filter((h) => Array.isArray(h.d_mm) && D >= h.d_mm[0] && D <= h.d_mm[1]).map((h) => h.model) : []);
+export const regSerials = (model) => { const h = regHead(model); return h ? (h.serials || []).map(String) : []; };
+export const regLiners = (model) => { const h = regHead(model); return h ? (h.liners || []).map(String) : []; };
+// basic units for a head: the unit the register names first for that head (BU-16 heads: the BU-16), then the others of
+// that kind; BU-M heads have three BU-M units - offered, not filled
+export function regUnits(model) {
+  const h = regHead(model); if (!h || !REG) return { fill: null, offer: [] };
+  const units = (REG.basic_units || []).map((u) => ({ kind: u.unit, text: `${u.unit} ${u.serial}` })), first = String(h.basic_unit || "").match(/BU-16|BU-M/);
+  const of = (k) => units.filter((u) => u.kind === k).map((u) => u.text);
+  if (!first) return { fill: null, offer: units.map((u) => u.text) };
+  const main = of(first[0]), rest = units.filter((u) => u.kind !== first[0] && /BU-M/.test(h.basic_unit) && u.kind === "BU-M").map((u) => u.text);
+  return { fill: main.length === 1 ? main[0] : null, offer: [...main, ...rest] };
+}
+// what the register fills for head prefix p (h1_, h2_, hs<n>_): model when only one held head covers the rope; the serial
+// when only one head of that model is left (head 2 / a section's different head: not the one already used); the basic unit
+// when the register names one unit for that head.
+function regFill(rec, c, p, put) {
+  if (!REG) return;
+  const D = c.D || c.dn, used = (m) => [1, 2, ...sectionHeads(rec)].map((i) => `h${i}_`).filter((q) => q !== p && rec[q + "head"] === m).map((q) => String(rec[q + "head_sn"] ?? "").trim()).filter(Boolean);
+  const SRC = `${REG_NAME} §3 (on this phone)`;
+  let model = rec[p + "head"];
+  const ms = regModelsFor(D);
+  if (!model && ms.length === 1) { put(p + "head", ms[0], `${SRC}: the only head held for ${r1(D, 2)} mm`); model = ms[0]; }
+  if (!model) return;
+  const left = regSerials(model).filter((x) => !used(model).includes(x));
+  if (left.length === 1) put(p + "head_sn", left[0], `${SRC}: ${regSerials(model).length === 1 ? `the only ${model} held` : `the other ${model} (${used(model).join(", ")} already used)`}`);
+  const u = regUnits(model); if (u.fill) put(p + "bu_sn", u.fill, `${SRC}: ${model} runs on ${u.fill.replace(/\s+\S+$/, "")}`);
+}
+
 // answer 5: an added section carries section 1's calibration (same head, not redone) - nothing asked; only when
 // "calibration redone" is Yes are the new values asked: air value set, zero section from-to, LF threshold.
 // R9 (owner 30-Nov-2026): a DIFFERENT head on an added section has its own full calibration (prefix hs<n>_).
@@ -968,6 +1152,11 @@ export function sectionChecks(rec) {
     for (const [f, t] of condProblems(e)) add("red", `cond-${e.id}-${f}`, null, `cond${n}`, `${T} at ${e.from ?? "?"} m: ${t}`, "Open the entry and correct it.", CORR_SRC);
     for (const [f, t] of condWarnings(rec, e)) add("amber", `cond-${e.id}-w${f}`, null, `cond${n}`, `${T} at ${e.from ?? "?"} m: ${t}`, "Measure again if in doubt.", "PRO-AIC-0608 B2 (two readings at 90°)");
   }
+  // 1.10.0 site photos (owner's ruling 30-Nov-2026): each one complete (position or "not a place on the rope"; a note for another photo)
+  for (let n = 1; n <= N; n++) for (const ph of photosOf(rec, n)) {
+    const T = N > 1 ? secTitle(rec, n) + ", photo" : "Photo";
+    for (const [f, t] of sitePhotoProblems(ph)) add("red", `photo-${ph.id}-${f}`, null, `photos${n}`, `${T} "${photoKindLabel(ph.kind)}": ${t}`, "Open the photo and correct it.", PHOTO_SRC);
+  }
   return out;
 }
 // every "other" typed in a choice box, kept for review (owner's ruling 28-Nov-2026)
@@ -1012,6 +1201,8 @@ export function sectionsExport(rec, photos, c = compute(rec)) {
       head_same_orientation: first || (same && v("refit") !== "yes") ? null : YN_OR_NULL(v("orient")),
       calibration_redone: first || !same ? null : YN_OR_NULL(v("cal")),
       calibration: first ? null : secCalibration(rec, n),
+      // 1.10.0 RR-b / Q-R6: optional scan (recording) numbers shown on the unit, one per pass (A, B, and any added)
+      scan_numbers: scanNumbers(rec, n),
       condition_entries: condOf(rec, n).map((e) => ({
         id: String(e.id), position_from_m: num(e.from), position_to_m: num(e.to),
         corrosion: CORR.includes(e.corr) ? e.corr : null, corrosion_other: e.corr === OTHER ? KZ_TXT(e.corr_o) : null,
@@ -1086,7 +1277,7 @@ export function csvLine(rec) {
     ch.filter((x) => x.level === "red").map(fmt).join(" | "),
     ch.filter((x) => x.level === "amber").map(fmt).join(" | "),
     ch.filter((x) => x.level === "red" && reasonOf(rec, x.id)).map((x) => `${x.text} REASON (${reasonOf(rec, x.id).time}): ${reasonOf(rec, x.id).text}`).join(" | "),
-    Object.entries(rec.ovr || {}).filter(([, o]) => o && String(o.value ?? "").trim() !== "").map(([k, o]) => `${k} = ${o.value} (${o.time}): ${o.reason}`).join(" | "),
+    Object.entries(rec.ovr || {}).filter(([, o]) => o && String(o.value ?? "").trim() !== "").map(([k, o]) => `${ovrLabel(k)} = ${o.value} (${o.time}): ${o.reason}`).join(" | "),
     Object.entries(rec.changes || {}).filter(([, x]) => x).map(([k, x]) => `${k}: ${x.from} -> ${x.to} (${x.time})`).join(" | "),
     c.dEst && c.dEst.value != null ? c.dEst.value : "",
     c.bfFig.figs.map((f) => `${f.source} ${f.kN} kN${f.ref ? ` (${f.ref})` : ""}${c.bfFig.used === f ? " USED" : ""}`).join(" | "),
@@ -1105,6 +1296,10 @@ export function csvLine(rec) {
 const SEC_COLS = ["name", "name_other", "how_recorded", "how_recorded_other", "pass_a_direction", "pass_b_direction", "start_at_tape_mark", "overlap_before_mark_m",
   "engineer", "engineer_from", "head_same_as_section_1", "head_refitted", "head_same_orientation", "calibration_redone",
   "cal_values_from", "cal_air_value_set_pct", "cal_zero_section_from_m", "cal_zero_section_to_m", "cal_lf_threshold_mv"];
+// 1.10.0 RR-b / Q-R6: then s<n>_scan_number_pass_a, _b, … up to the most passes any section in the file has (at least two)
+const scanCols = (nscan) => SCAN_PASSES.slice(0, nscan).split("").map((L) => `scan_number_pass_${L.toLowerCase()}`);
+const PHOTO_COLS = ["photo_id", "section", "kind", "position_m", "on_rope", "note", "file", "taken_at"];     // 1.10.0 site photos
+export const CSV_110_END = ["rope_part_no", "rope_reel_no", "read_from_photo", "inspected_on_site_at"];     // 1.10.0, last
 const COND_COLS = ["section", "position_from_m", "position_to_m", "corrosion", "corrosion_other", "broken_wires_visible", "diameter_1_mm", "diameter_2_mm",
   "diameter_mean_mm", "diameter_change", "photo_files", "photo_captions", "entered_at", "entry_id"];
 export const CSV_NEW_FIXED = ["rope_sections_version", "recording_datum", "recording_datum_other", "recording_zero_rule", "sections_count", "condition_entries_count",
@@ -1113,13 +1308,17 @@ const condSorted = (rec) => (Array.isArray(rec.cond) ? rec.cond : []).filter((e)
   .slice().sort((a, b) => a.sec - b.sec || (num(a.from) ?? 0) - (num(b.from) ?? 0));
 export function csvShape(list) {
   const nsec = Math.max(0, ...list.map(secCount)), ncond = Math.max(0, ...list.map((r) => condSorted(r).length));
-  return { nsec, ncond, on: list.some((r) => secCount(r) > 0) };
+  const nph = Math.max(0, ...list.map((r) => (secCount(r) ? sitePhotosExport(r, null).length : 0)));
+  const nscan = Math.max(2, ...list.flatMap((r) => Array.from({ length: secCount(r) }, (_, k) => scanCount(r, k + 1))));
+  return { nsec, ncond, nph, nscan, on: list.some((r) => secCount(r) > 0) };
 }
-export function csvNewHead({ nsec, ncond, on }) {
+export function csvNewHead({ nsec, ncond, nph = 0, nscan = 2, on }) {
   if (!on) return [];
   const h = [...CSV_NEW_FIXED];
-  for (let n = 1; n <= nsec; n++) { h.push(...SEC_COLS.map((k) => `s${n}_${k}`)); if (n > 1) h.push(...HEAD_FIELDS.map((k) => `s${n}_head_${k}`)); }
+  for (let n = 1; n <= nsec; n++) { h.push(...[...SEC_COLS, ...scanCols(nscan)].map((k) => `s${n}_${k}`)); if (n > 1) h.push(...HEAD_FIELDS.map((k) => `s${n}_head_${k}`)); }
   for (let j = 1; j <= ncond; j++) h.push(...COND_COLS.map((k) => `c${j}_${k}`));
+  if (nph) { h.push("site_photos_count"); for (let j = 1; j <= nph; j++) h.push(...PHOTO_COLS.map((k) => `p${j}_${k}`)); }
+  h.push(...CSV_110_END);
   return h;
 }
 export function csvNewLine(rec, shape) {
@@ -1133,8 +1332,9 @@ export function csvNewLine(rec, shape) {
     const x = secs[n - 1], cal = x && x.calibration;
     out.push(...(x ? [x.name, x.name_other, x.how_recorded, x.how_recorded_other, x.pass_a_direction, x.pass_b_direction, x.start_at_tape_mark, x.overlap_before_mark_m,
       x.engineer, x.engineer_from, x.head_same_as_section_1, x.head_refitted, x.head_same_orientation, x.calibration_redone,
-      cal ? cal.values_from : null, cal ? cal.air_value_set_pct : null, cal ? cal.zero_section_from_m : null, cal ? cal.zero_section_to_m : null, cal ? cal.lf_threshold_mv : null]
-      : SEC_COLS.map(() => "")).map((v) => v ?? ""));
+      cal ? cal.values_from : null, cal ? cal.air_value_set_pct : null, cal ? cal.zero_section_from_m : null, cal ? cal.zero_section_to_m : null, cal ? cal.lf_threshold_mv : null,
+      ...Array.from({ length: shape.nscan || 2 }, (_, i) => (x.scan_numbers[i] || {}).scan_number)]
+      : [...SEC_COLS, ...scanCols(shape.nscan || 2)].map(() => "")).map((v) => v ?? ""));
     if (n > 1) out.push(...HEAD_FIELDS.map((k) => (x && x.head_same_as_section_1 === "no" ? rec[`hs${n}_${k}`] ?? "" : "")));
   }
   const cs = condSorted(rec);
@@ -1146,6 +1346,13 @@ export function csvNewLine(rec, shape) {
       KZ_NUM(e.da) ?? "", KZ_NUM(e.db) ?? "", condMean(e) ?? "", d && d.change ? d.change : "",
       ph.map((p) => photoFileName(rec, e, p)).join(" | "), ph.map((p) => String(p.caption || "").trim()).join(" | "), e.time || "", e.id);
   }
+  if (shape.nph) {
+    const sp = N ? sitePhotosExport(rec, null) : [];
+    out.push(N ? sp.length : "");
+    for (let j = 1; j <= shape.nph; j++) { const x = sp[j - 1];
+      out.push(...(x ? [x.id, x.section, x.kind, x.position_m ?? "", x.on_rope ? "yes" : "no", x.note ?? "", x.file_name, x.taken_at ?? ""] : PHOTO_COLS.map(() => ""))); }
+  }
+  out.push(String(rec.part_no ?? "").trim(), String(rec.reel_no ?? "").trim(), photoReadKept(rec).map((x) => `${x.field} = ${x.value} (${fromPhotoText(x)})`).join(" | "), inspIso(rec) ?? "");
   return out;
 }
 export const csvHeadFor = (list) => [...CSV_HEAD, ...csvNewHead(csvShape(list))];
@@ -1234,7 +1441,7 @@ return {
   app: { name: "Rope Record", version: String(appVersion || rec.appVersion || "") },
   job: { type: isRef ? "reference" : "site", reference_rope: isRef ? KZ_TXT(rec.ref) : null, job_order: isRef ? KZ_TXT(rec.jobno) : KZ_TXT(rec.jobno),
     client: KZ_TXT(rec.client), position: KZ_TXT(rec.position), location: KZ_TXT(rec.location), date: String(rec.date || ""), engineer: String(rec.engineer || "").trim(),
-    rope_length_m: KZ_NUM(rec.length) },
+    rope_length_m: KZ_NUM(rec.length), ...(inspIso(rec) ? { inspected_on_site_at: inspIso(rec) } : {}) },
   rope: {
     nominal_diameter_mm: num(rec.dnom), measured_diameter_mm: pair,
     measured_diameter_mean_mm: pair.length === 2 ? Math.round((da + db) / 2 * 1000) / 1000 : pair.length === 1 ? pair[0] : null,
@@ -1255,6 +1462,9 @@ return {
     // 1.7.0 new keys (only when entered, so older files keep their shape): rope maker; every breaking-force figure with
     // its source label and the one the engineer confirms (item 11); the estimated δmax, never used for the limit (item 12).
     ...(KZ_TXT(rec.maker) ? { maker: KZ_TXT(rec.maker) } : {}),
+    // 1.10.0: part / reel No. (only when entered) and the values read from a photo with their source line
+    ...(KZ_TXT(rec.part_no) ? { part_no: KZ_TXT(rec.part_no) } : {}), ...(KZ_TXT(rec.reel_no) ? { reel_no: KZ_TXT(rec.reel_no) } : {}),
+    ...(photoReadKept(rec).length ? { read_from_photo: photoReadKept(rec) } : {}),
     ...(c.bfFig.figs.length ? { breaking_force_figures: c.bfFig.figs.map((f) => ({ source: f.source, kN: f.kN, estimated: f.estimated, label: f.label, ...(f.ref ? { reference: f.ref } : {}), ...(f.working ? { working: f.working } : {}) })),
       breaking_force_kn: c.bfFig.used ? c.bfFig.used.kN : null, breaking_force_source: c.bfFig.used ? c.bfFig.used.source : null,
       breaking_force_estimated: c.bfFig.used ? c.bfFig.used.estimated : null, breaking_force_label: c.bfFig.used ? c.bfFig.used.label : null,
@@ -1271,6 +1481,8 @@ return {
   ...(secCount(rec) ? { rope_sections_version: SECTIONS_VERSION, recording: recordingExport(rec), rope_sections: sectionsExport(rec, photos, c), photos_included: !!photos, other_entries: otherEntries(rec) } : {}),
   // R4: the files saved before this one (same record_id) - in every 1.9.0 record, and in an older record once it has been saved again
   ...(secCount(rec) || previousFiles(rec).length ? { previous_files: previousFiles(rec) } : {}),
+  // 1.10.0: site photos with their position along the rope and a note (only when the record has any)
+  ...(secCount(rec) && sitePhotosExport(rec, null).length ? { site_photos_version: SITE_PHOTOS_VERSION, site_photos: sitePhotosExport(rec, photos) } : {}),
 };
 }
 export const kuzoFileName = (rec, when) => fileName(rec, when).replace(/\.csv$/, ".kuzo.json");
@@ -1397,6 +1609,8 @@ export function autoValues(rec) {
     }
   }
   const c = compute(rec);
+  // 1.10.0: the equipment register (only once opened on this phone) fills head model, serial and basic unit
+  for (const i of [1, ...(rec.h2on === "yes" ? [2] : []), ...sectionHeads(rec)]) regFill(rec, c, `h${i}_`, put);
   for (const hc of c.heads) {
     if (!hc.h) continue;
     const p = `h${hc.i}_`;

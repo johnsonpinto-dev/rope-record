@@ -27,8 +27,8 @@ button:focus-visible, input:focus, select:focus, textarea:focus { outline: 3px s
 
 label.f { display: block; margin: 0 0 14px; }
 .lab { display: block; font-weight: 650; }
-.req { font-style: normal; font-weight: 500; font-size: 13px; color: var(--red); }
-label.f small, legend + small { display: block; font-size: 14px; color: #555; }
+.req { font-style: normal; font-weight: 600; font-size: 15px; color: var(--red); }
+label.f small, legend + small { display: block; font-size: 15px; color: #444; }
 small.ok { color: var(--ok); }
 .in { display: flex; align-items: stretch; margin-top: 4px; }
 input, select, textarea { width: 100%; font: inherit; font-size: 19px; min-height: 54px; padding: 10px 12px; border: 2px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); }
@@ -46,7 +46,8 @@ fieldset.radio legend { font-weight: 650; padding: 0; margin-bottom: 6px; }
 @media (min-width: 560px) { #fields { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; } #fields > fieldset, #fields > .sec, #fields > label:has(textarea) { grid-column: 1 / -1; } .sec { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; } .sec h3 { grid-column: 1 / -1; } }
 
 .steps { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 8px; scrollbar-width: none; }
-.chip { flex: none; min-height: 40px; padding: 4px 12px; font-size: 14px; border-radius: 20px; border-width: 1.5px; }
+.chip { flex: none; min-height: 48px; padding: 4px 14px; font-size: 15px; border-radius: 24px; border-width: 1.5px; }
+.chip.on:disabled { opacity: 1; }
 .chip.done { background: var(--soft); }
 .chip.on { background: var(--navy); color: #fff; }
 
@@ -57,7 +58,7 @@ table.work { width: 100%; border-collapse: collapse; }
 .work th { width: 38%; font-weight: 600; }
 .work td b { font-size: 19px; font-variant-numeric: tabular-nums; }
 .work td small { display: block; color: #444; font-size: 14px; overflow-wrap: anywhere; }
-.note { font-size: 14px; color: #555; }
+.note { font-size: 15px; color: #444; }
 ul.checks { list-style: none; padding: 0; margin: 10px 0; }
 ul.checks li { padding: 10px 12px; margin: 0 0 8px; border-radius: 8px; font-weight: 600; }
 ul.checks li.red { background: var(--redbg); color: #7a0010; border-left: 6px solid var(--red); }
@@ -70,9 +71,10 @@ ul.checks li.warn { background: var(--warnbg); color: var(--warn); border-left: 
 
 .recs { list-style: none; padding: 0; margin: 0; }
 .recs li { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
-.recs li small { display: block; color: #555; font-size: 14px; }
+.recs li small { display: block; color: #444; font-size: 15px; }
 .recs .rb { display: flex; gap: 6px; }
-.recs .rb button { min-height: 44px; padding: 4px 12px; }
+.recs .rb { flex-wrap: wrap; }
+.recs .rb button { min-height: 48px; padding: 4px 12px; }
 .recs .none { color: #555; }
 
 .bar { position: fixed; left: 0; right: 0; bottom: 0; background: #fff; border-top: 2px solid var(--line); padding: 6px 16px max(10px, env(safe-area-inset-bottom)); box-shadow: 0 -4px 14px rgba(0,0,0,.08); }
@@ -153,7 +155,7 @@ dl.about dt { font-weight: 700; margin-top: 10px; } dl.about dd { margin: 2px 0 
 .simopt { border-top: 2px dashed var(--line); margin-top: 4px; padding-top: 6px; }
 
 /* 1.7.0 Rope Record Checklist: filled-in marker, maker card, optional tick, construction note */
-i.filled { font-style: normal; font-weight: 600; font-size: 12px; color: var(--ok); background: #e3f6ea; border-radius: 4px; padding: 0 5px; margin-left: 4px; }
+i.filled { font-style: normal; font-weight: 600; font-size: 15px; color: var(--ok); background: #e3f6ea; border-radius: 4px; padding: 0 5px; margin-left: 4px; }
 i.filled.chg { color: var(--warn); background: var(--warnbg); }
 .opt.tick { margin: 0 0 14px; }
 .opt.tick input { accent-color: var(--warn); }
@@ -202,3 +204,58 @@ button.wide { width: 100%; }
 .ph { border: 2px solid var(--line); border-radius: 10px; padding: 8px; margin: 0 0 10px; }
 .ph img { display: block; max-width: 100%; max-height: 240px; margin: 0 auto 6px; border-radius: 6px; }
 .modal .p-red input, .modal .p-red select { border-color: var(--red); }
+
+/* 1.10.0 UI check (skill rope-record-ui-review): one-hand phone on site */
+/* compact header on the record's screens: the first box in the top half of the screen */
+body:has(#form:not([hidden])) header { padding: 4px 12px; gap: 8px; border-bottom-width: 3px; }
+body:has(#form:not([hidden])) header h1 { display: none; }
+body:has(#form:not([hidden])) .logo { height: 22px; grid-row: auto; }
+body:has(#form:not([hidden])) .hd { grid-template-columns: auto 1fr; }
+body:has(#form:not([hidden])) header p { margin: 0; font-size: 15px; font-weight: 650; color: var(--navy); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body:has(#form:not([hidden])) .menu { min-height: 48px; }
+body:has(#form:not([hidden])) .banner { font-size: 13px; padding-top: max(2px, env(safe-area-inset-top)); padding-bottom: 2px; }
+body:has(#form:not([hidden])) h2#title { font-size: 21px; margin: 6px 0 4px; }
+.acc .accept { margin: 0; }
+i.src, .src { font-size: 13.5px; }
+.need { font-size: 15px; margin: 0 0 6px; }
+.need .needgo { width: 100%; min-height: 48px; text-align: left; font-size: 16px; color: #7a0010; border-color: #7a0010; background: #fff; padding: 6px 12px; }
+.needbox { border-top: 2px solid var(--line); margin-top: 8px; }
+.needbox .needi { display: block; width: 100%; text-align: left; margin: 0 0 8px; color: #7a0010; border-color: #c99; }
+button.ovr { min-height: 48px; }
+.work td small, .calc small { font-size: 15px; }
+.calc .clab, .pbox small, .cnote { font-size: 14px; }
+#ce_dia.muted { background: #fff; border-left-color: var(--line); }
+#bottom:not(:empty) { margin-top: 8px; }
+.photo-in { min-height: 52px; }
+img.spimg { display: block; max-width: 100%; max-height: 260px; margin: 6px 0; border-radius: 8px; }
+.regbox { border-left-color: #e0a000; }
+.regbox .f { margin: 8px 0; }
+.stopbox { background: var(--warnbg); border-left: 6px solid #e0a000; padding: 8px 12px; border-radius: 8px; margin: 8px 0; }
+.nextrow button { flex: 1 1 100%; }
+label.opt input[type=checkbox] { width: 24px; height: 24px; min-height: 0; margin: 0; accent-color: var(--navy); flex: none; }
+/* the source of a filled-in value on its own line under the label */
+.lab .filled, legend .filled { display: table; margin-top: 3px; }
+.picks { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 2px; }
+.picks small { flex: 1 1 100%; font-size: 15px; color: #444; }
+.picks .pick { flex: 1 1 140px; min-height: 52px; }
+.picks .pick.on { background: var(--navy); color: #fff; }
+.ocrcard { margin: 0 0 12px; }
+.ocrcard .wide { margin-top: 0; }
+.ocrcard small { display: block; font-size: 15px; color: #444; margin-top: 4px; }
+.ocrlist label.opt { align-items: flex-start; }
+.ocrlist label.opt span { display: block; }
+.ocrlist small { display: block; font-size: 15px; color: #444; font-weight: 400; }
+.ocrlist small.amb, .amb { color: var(--warn); font-weight: 600; }
+.ocrlist .warn { border-color: #e0a000; background: var(--warnbg); }
+pre.ocrtext { white-space: pre-wrap; font-size: 14px; background: var(--soft); padding: 8px; border-radius: 6px; }
+/* Q14 (1.9.0 findings): the amber 6.3 note no longer runs into the line above it */
+.cnote, .pair .cnote { margin: 8px 0 10px; }
+/* 1.10.0 owner's answers (30-Nov-2026): Accept per value read (Q-R7); Add pass (Q-R6); date and time on site */
+.ocrrow { border: 2px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 0 0 10px; }
+.ocrrow.warn { border-color: #e0a000; background: var(--warnbg); }
+.ocrrow label.f { margin: 0 0 8px; }
+.ocrrow .acc { width: 100%; }
+.ocrrow .acc.on { background: var(--ok); border-color: var(--ok); color: #fff; }
+.fw.act { margin: 0 0 14px; }
+.fw.act .wide:first-child { margin-top: 0; }
+.fw.act .wide + .wide { margin-top: 10px; }

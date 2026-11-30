@@ -4,6 +4,7 @@
 // ambient temperature, class-difference reason, most negative LMA, counted by and checked by are no longer asked
 // (kept in older records, not shown); the basic unit is an optional drop-down.
 import * as K from "./calc.js";
+import * as R from "./register.js";
 
 const V = self.RR_VERSION || { version: "?", date: "" };
 // A TEST build is marked in About ("TEST build – for trying on a phone; not released."). "" for a release (1.9.0 release, owner 30-Nov-2026).
@@ -29,6 +30,46 @@ function typedBefore(field, model) {
   }
   return [...out].sort();
 }
+// 1.10.0 equipment register (owner's ruling Q1): served encrypted; opened on this phone with the company passcode (once).
+// status: "none" (no register file in this version) | "locked" (passcode not typed on this phone) | "stale" (a new
+// passcode since this phone's key was kept) | "open". The key is kept in IndexedDB (not extractable); never the passcode.
+const reg = { status: "none", file: null };
+const KDB = "rope-record-keys", KST = "keys";
+const kdb = () => new Promise((res, rej) => { const q = indexedDB.open(KDB, 1); q.onupgradeneeded = () => q.result.createObjectStore(KST); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+const kget = async () => { try { const db = await kdb(); return await new Promise((res) => { const q = db.transaction(KST).objectStore(KST).get("register"); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); }); } catch { return null; } };
+const kput = async (v) => { try { const db = await kdb(); await new Promise((res, rej) => { const t = db.transaction(KST, "readwrite"); if (v) t.objectStore(KST).put(v, "register"); else t.objectStore(KST).delete("register"); t.oncomplete = res; t.onerror = () => rej(t.error); }); return true; } catch { return false; } };
+async function loadRegister() {
+  try { const r = await fetch("./" + R.REG_FILE, { cache: "no-cache" }); reg.file = r.ok ? await r.json() : null; } catch { reg.file = null; }
+  if (!R.isRegFile(reg.file)) { reg.status = "none"; K.setRegister(null); return; }
+  const kept = await kget();
+  if (!kept || !kept.key) { reg.status = "locked"; K.setRegister(null); return; }
+  try { K.setRegister(await R.openRegister(reg.file, kept.key)); reg.status = "open"; } catch { reg.status = "stale"; K.setRegister(null); }
+}
+const regDoc = () => (K.registerData() || {}).document || "AIC-0608-E";
+function regBox() {
+  if (reg.status === "open") return `<div class="calc"><b>Register open on this phone</b><small>Check what it fills against the plates.</small></div>`;
+  if (reg.status !== "locked" && reg.status !== "stale") return "";
+  return `<div class="calc regbox"><b>${reg.status === "stale" ? "Equipment register – the company passcode has changed" : "Equipment register – locked on this phone"}</b>
+    <small>Type the company passcode once on this phone. The head model, serial and basic unit then fill themselves on every record, also with no signal. Or type them from the plates as before.</small>
+    <label class="f"><span class="lab">Company passcode</span><span class="in"><input id="regpass" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"${reg.file && reg.file.keypad === "digits" ? ' inputmode="numeric" pattern="[0-9]*"' : ""}></span></label>
+    <button type="button" class="p wide" data-regunlock="1">Unlock the register</button><p class="note" id="regmsg" role="status"></p></div>`;
+}
+async function regUnlock() {
+  const inp = $("#regpass"), msg = $("#regmsg"), pass = inp ? inp.value : "";
+  if (!R.normPasscode(pass)) { if (msg) msg.textContent = "Type the passcode first."; return; }
+  if (msg) msg.textContent = "Opening…";
+  try { const { key, reg: r } = await R.unlockRegister(reg.file, pass); if (inp) inp.value = "";
+    const ok = await kput({ key, salt: reg.file.salt }); K.setRegister(r); reg.status = "open";
+    if (rec && !$("#form").hidden) draw(); else if (!$("#about").hidden) about();
+    if (!ok) finishMsg("The register is open now, but this phone would not keep the key – the passcode will be asked again next time.");
+  } catch { if (msg) msg.textContent = "That passcode does not open the register – check it with the office. Nothing was kept."; }
+}
+async function regForget() { await kput(null); K.setRegister(null); reg.status = R.isRegFile(reg.file) ? "locked" : "none"; about(); }
+document.addEventListener("click", (e) => { if (e.target.closest("[data-regunlock]")) regUnlock(); if (e.target.closest("[data-regforget]")) regForget(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target && e.target.id === "regpass") { e.preventDefault(); regUnlock(); } });
+const regSn = (model) => (K.registerData() ? K.regSerials(model) : []);
+const regBu = (model) => (K.registerData() ? K.regUnits(model).offer : []);
+
 // i = 1 or 2 (heads of the record), or "s<n>" (1.9.0 R9: an added section's own head - the same screens, full calibration)
 function headScreens(i) {
   const p = `h${i}_`, H = () => K.headOf(rec[p + "head"]), sh = K.isSecHead(i), HN = K.headName(i);
@@ -42,15 +83,15 @@ function headScreens(i) {
       <small>${esc(c.airWorking)}${ov && ov.value ? ` · OVERRIDDEN (${esc(ov.reason)}, ${esc(ov.time)})` : ""}</small><i class="src">${esc(K.airSrc(c.h.model))}</i>
       ${c.hasTable ? `<button type="button" class="ovr" data-ovr="air${i}">Change (reason needed)</button>` : ""}</div>`;
   };
-  const S = (id, step, title, accept, fields, extra = {}) => ({ id: `h${i}-${id}`, group: HN, step, title: `${HN} · ${title}`, accept, fields, ...(sh ? { chip: `S${i.slice(1)} ${step} head` } : {}), ...extra });
+  const S = (id, step, title, accept, fields, extra = {}) => ({ id: `h${i}-${id}`, short: SHORT[title] || title, group: HN, step, title: `${HN} · ${title}`, accept, fields, ...(sh ? { chip: `S${i.slice(1)} ${step} head` } : {}), ...extra });
   return [
     S("c1", "C1", "Equipment status", () => `${sh ? `A different head from section 1's (${esc(rec.h1_head || "–")}): its own full calibration for this section. ` : ""}Head on the equipment register (AIC-0608-E) and verified within the last 12 months. Basic unit: optional (owner's ruling 27-Nov-2026).|PRO-AIC-0608 C1, §5.4; ${K.REGISTER_SRC}`,
       [F(p + "head", "Magnetic head model", "select", { opts: K.HEAD_CHOICES, req: true }),
         // 1.9.0 (owner 30-Nov-2026, C1): no register serials in the app - typed; serials typed before on this phone are offered
-        F(p + "head_sn", "Head serial No.", "text", { req: true, list: () => typedBefore("head_sn", rec[p + "head"]), hint: K.HEAD_SN_HINT }),
-        F(p + "bu_sn", "Basic unit (optional)", "text", { list: () => [K.BU_MHPC, ...typedBefore("bu_sn").filter((x) => x !== K.BU_MHPC)], hint: K.BU_HINT })]),
+        F(p + "head_sn", "Head serial No.", "text", { req: true, picks: () => (regSn(rec[p + "head"]).length > 1 ? regSn(rec[p + "head"]) : []), list: () => [...new Set([...regSn(rec[p + "head"]), ...typedBefore("head_sn", rec[p + "head"])])], hint: () => (K.registerData() ? "from the register when only one such head is held – check it against the plate; the register's serials are offered" : K.HEAD_SN_HINT) }),
+        F(p + "bu_sn", "Basic unit (optional)", "text", { picks: () => (regBu(rec[p + "head"]).length > 1 ? regBu(rec[p + "head"]) : []), list: () => [...new Set([...regBu(rec[p + "head"]), K.BU_MHPC, ...typedBefore("bu_sn")])], hint: K.BU_HINT })], { top: regBox }),
     S("c2", "C2", "Head and liners", () => { const h = H(), c = K.compute(rec); return h ? `Measured diameter incl. coating ${c.D ? K.r1(c.D, 2) + " mm" : "–"} inside ${h.model} range <b>${h.d[0]}–${h.d[1]} mm</b> and the liner range.|PRO-AIC-0608 §5.2 head limits, C2` : "Pick the head first.|PRO-AIC-0608 C2"; },
-      [F(p + "liner", "Liner set fitted", "text", { req: true, hint: () => { const l = hc().liner; return l ? `${l.value ? "Proposed from the manual's liner table: " : ""}${l.text} (${l.src})` : ""; } })]),
+      [F(p + "liner", "Liner set fitted", "text", { req: true, hint: () => { const l = hc().liner, rl = K.registerData() && rec[p + "head"] ? K.regLiners(rec[p + "head"]) : []; return (l ? `${l.value ? "Proposed from the manual's liner table: " : ""}${l.text} (${l.src})` : "") + (rl.length ? ` Liner sets on the register for ${rec[p + "head"]}: ${rl.join(", ")}.` : ""); } })]),
     S("c3", "C3", "Settling and function check", () => { const h = H(); return `${h && h.settle ? `Let the instrument settle <b>${h.settle} h</b> to site conditions. ` : "No settling time stated for this head. "}Self-test passes; distance counter counts both ways.|PRO-AIC-0608 §5.2, C3`; },
       [F(p + "settled", "Settled for the time the manual states?", "radio", { ...YN, req: true, show: () => !!(H() && H().settle) }),
         F(p + "selftest", "Self-test passed?", "radio", { ...YN, req: true }),
@@ -110,6 +151,9 @@ function headScreens(i) {
 // over), the start at / before the tape mark first. Reference ropes are one piece.
 const ropeLine = (r) => `${r.type === "reference" ? r.ref || "Reference rope" : [r.jobno, r.position].filter(Boolean).join(" – ") || "Site rope"} · ${r.dnom ? r.dnom + " mm" : "–"} ${r.construction || ""}`.trim();
 const OTHER_HINT = "kept for review – may become a choice in a later version";
+// RR-a: short step-tab names, so a tab is never cut at phone width
+const SHORT = { "Equipment status": "Equipment", "Head and liners": "Liners", "Settling and function check": "Settling", "LMA calibration": "LMA", "Air value": "Air value",
+  "LF calibration": "LF", "One-wire LF signal": "One-wire signal", "LF threshold and alarm": "Threshold", "Closing check (after the recording)": "Closing check" };
 function carriedCal() {
   const c = K.secCalibration({ ...rec, rs0_cal: "no" }, 0) || {}, f = (x, u) => (x == null ? "–" : `${x}${u}`);
   return `air value ${f(c.air_value_set_pct, " %")} · zero section ${c.zero_section_from_m != null ? `${c.zero_section_from_m}–${c.zero_section_to_m} m` : "–"} · LF threshold ${f(c.lf_threshold_mv, " mV")}`;
@@ -124,8 +168,9 @@ function sectionScreens(n) {
           F("rec_datum_o", "Datum (other)", "text", { req: true, show: () => rec.rec_datum === K.OTHER, hint: OTHER_HINT })] : []),
         F(k("how"), "How it was recorded", "radio", { opts: K.SEC_HOW, labels: K.SEC_HOW_LABELS, req: true }),
         F(k("how_o"), "How it was recorded (other)", "text", { req: true, show: () => v("how") === K.OTHER, hint: OTHER_HINT }),
+        ...scanFields(n),
       ] },
-    condScreen(1)];
+    condScreen(1), photoScreen(1)];
   const dirs = () => K.dirChoices(v("how")), dirs1 = () => K.dirChoices(rec.rs1_how), same = () => v("headsame") !== "no";
   const h1 = () => [rec.h1_head, rec.h1_head_sn].filter(Boolean).join(" · ") || "–";
   return [{ id: `rsec${n}`, group: "Rope section", step: `S${n}`, chip: `S${n} Section`, title: `${K.secTitle(rec, n)} · added section`,
@@ -138,6 +183,7 @@ function sectionScreens(n) {
       F(k("how"), "How it was recorded", "radio", { opts: K.SEC_HOW, labels: K.SEC_HOW_LABELS, req: true }),
       F(k("how_o"), "How it was recorded (other)", "text", { req: true, show: () => v("how") === K.OTHER, hint: OTHER_HINT }),
       F(k("dir"), "Pass A ran", "radio", { opts: () => dirs()[0], labels: () => dirs()[1], req: true, show: () => !!v("how"), hint: "pass B is set to the opposite way" }),
+      ...scanFields(n),
       // R7 (owner 30-Nov-2026): section 1's engineer, carried; a name only when someone else recorded this section
       F(k("eng"), "Engineer for this section (only if not section 1's)", "text", { hint: () => `blank = carried from section 1: ${rec.engineer || "–"}` }),
       // R9 (owner 30-Nov-2026): same head as section 1, carried; a different head asks which head and a full calibration
@@ -157,13 +203,33 @@ function sectionScreens(n) {
           hint: () => `section 1 was recorded: ${rec.rs1_how === K.OTHER ? rec.rs1_how_o || "other" : rec.rs1_how || "–"} · pass B is set to the opposite way` }),
       ] : []),
     ],
-    top: () => (rec.mode ? `<div class="calc"><b>Same rope: ${esc(ropeLine(rec))}</b><small>Job and rope data carried over (test date ${esc(rec.date || "–")}). Only this section's facts are asked.</small><i class="src">${esc(K.SEC_SRC)}</i></div>` : "")
+    top: () => (rec.mode ? `<div class="calc"><b>Same rope: ${esc(ropeLine(rec))}</b><small>Job and rope data carried over (test date ${esc(rec.date || "–")}). Only this section's facts are asked.</small>${cardSrc(K.SEC_SRC) ? `<i class="src">${esc(cardSrc(K.SEC_SRC))}</i>` : ""}</div>` : "")
       + (K.passB(v("dir")) ? `<div class="calc"><b>Pass A ${esc(v("dir"))} · pass B ${esc(K.passB(v("dir")))}</b><small>Pass B is the opposite way – set automatically.</small></div>` : "")
       + (same() && v("cal") === "no" ? `<div class="calc"><b>Calibration carried from section 1</b><small>${esc(carriedCal())} – same head, not redone.</small></div>` : "")
       + (!same() ? `<div class="calc"><b>A different head for this section</b><small>The next screens ask which head and its full calibration (C1–C6), as for head 1.</small></div>` : ""),
     custom: () => (!rec.mode && n === K.secCount(rec) ? `<p><button type="button" class="wide" data-secrm="${n}">Remove section ${n} (added by mistake)</button></p>` : "") },
   ...(v("headsame") === "no" ? headScreens(`s${n}`).filter((s) => !s.show || s.show()) : []),
-  condScreen(n)];
+  condScreen(n), photoScreen(n)];
+}
+// RR-b (1.10.0): optional scan numbers per section - Kuzo can match the section to its scan files by number.
+// Q-R6 (owner 30-Nov-2026): pass A and pass B, then "Add pass" for pass C, D and so on.
+const scanFields = (n) => { const c = K.scanCount(rec, n), G = "Scan numbers on the unit (optional)", L = K.SCAN_PASSES;
+  return [...L.slice(0, c).split("").map((x, i) => F(K.scanKey(n, x), `Scan number – pass ${x}`, "text", { hint: i === 0 ? K.SCAN_HINT : "", group: G })),
+    F(K.secKey(n, "scans"), "", "act", { group: G, html: () => `${c < L.length ? `<button type="button" class="wide" data-scanadd="${n}">+ Add pass ${L[c]}</button>` : ""}${c > 2 && !String(rec[K.scanKey(n, L[c - 1])] ?? "").trim() ? `<button type="button" class="wide" data-scanrm="${n}">Remove pass ${L[c - 1]} (empty)</button>` : ""}` })]; };
+$("#fields").addEventListener("click", (e) => {
+  const a = e.target.closest("[data-scanadd]"), r = e.target.closest("[data-scanrm]"); if (!a && !r) return;
+  const n = +(a || r).dataset[a ? "scanadd" : "scanrm"], c = K.scanCount(rec, n);
+  if (r && String(rec[K.scanKey(n, K.SCAN_PASSES[c - 1])] ?? "").trim()) return;
+  if (r) delete rec[K.scanKey(n, K.SCAN_PASSES[c - 1])];
+  rec[K.secKey(n, "scans")] = String(a ? c + 1 : c - 1); draw();
+  if (a) goField(K.scanKey(n, K.SCAN_PASSES[c]));
+});
+// 1.10.0 site photos (owner's ruling 30-Nov-2026): the standard photos for this section, then any number more
+function photoScreen(n) {
+  const many = K.secCount(rec) > 1;
+  return { id: `photos${n}`, group: n === 1 && !many ? "Recording" : "Rope section", step: many ? `S${n}` : "", chip: many ? `S${n} Photos` : "Photos", title: many ? `${K.secTitle(rec, n)} · photos` : "Photos",
+    accept: () => `The standard photos, then any more you want – each with its position along the rope (m from the datum) and a short note. None is required.|${K.PHOTO_SRC}`,
+    fields: [], custom: () => photoListHTML(n) };
 }
 function condScreen(n) {
   const many = K.secCount(rec) > 1;
@@ -172,7 +238,7 @@ function condScreen(n) {
     fields: [], custom: () => condListHTML(n) + (K.canAddSection(rec) && n === K.secCount(rec)
       ? `<div class="sec"><h3>Recorded in more than one set-up?</h3><p class="note">Only when this rope was recorded in another set-up as well (e.g. near winch, then the remaining boom), each with its own pass A and pass B. A different rope is a new record.</p><button type="button" class="wide" data-secadd="1">+ Add a section of this rope</button></div>` : "") };
 }
-const FINISH = () => ({ id: "finish", group: "Save", title: rec && rec.mode ? `Save section ${rec.mode} with this rope` : "Problems, sign-off and save", finish: true, accept: () => "Every red problem fixed or given a reason; reasons and overrides are saved in the CSV with the time.|Rope Record",
+const FINISH = () => ({ id: "finish", group: "Save", chip: "Save", title: rec && rec.mode ? `Save section ${rec.mode} with this rope` : "Problems, sign-off and save", finish: true, accept: () => "Every red problem fixed or given a reason; reasons and overrides are saved in the CSV with the time.|Rope Record",
   fields: rec && rec.mode ? [] : [F("notes", "Notes / remarks", "textarea", { hint: "site sheet Remarks – also where the class differs from the certificate, say why" })] });
 const SCREENS = (r) => r.mode ? [...sectionScreens(r.mode), FINISH()] : [
   { id: "job", group: "Job", title: "Job", accept: () => "Rope and extent confirmed with the client's representative.|PRO-AIC-0608 A1",
@@ -182,7 +248,9 @@ const SCREENS = (r) => r.mode ? [...sectionScreens(r.mode), FINISH()] : [
       F("jobno", "Job order No.", "text", { req: () => !isRef(rec) }),
       F("client", "Client", "text"),
       F("position", "Crane / rope position", "text", { req: () => !isRef(rec) }),
-      F("date", "Test date", "date", { req: true }),
+      // 1.10.0 (owner 30-Nov-2026): the record may be filled in later at the office - the time on site is set here
+      F("insp_at", K.INSP_LABEL, "datetime", { req: () => rec.inspDefault != null, hint: () => (rec.inspDefault != null ? "" : "not asked when this record was made – optional") }),
+      F("date", "Test date", "date", { req: true, hint: "follows the date of inspection on site – change it only if it differs" }),
       F("engineer", "Engineer (MRT Level II)", "text", { req: true, hint: "filled in: last used on this phone" }),
       F("location", "Location", "text"),
       F("length", "Installed rope length (when known)", "num", { unit: "m", hint: "from the client – Kuzo checks the odometer length against it (C6); blank if not known" }),
@@ -215,6 +283,8 @@ const SCREENS = (r) => r.mode ? [...sectionScreens(r.mode), FINISH()] : [
       F("isoclass", "ISO 2408 class (for the C and K factors)", "select", { opts: [...K.ISO_CLASS_OPTS, K.ISO_NONE], req: () => rec.asrc === K.A_ISO,
         hint: "needed when A is calculated, and for the ISO 2408 breaking force" }),
       F("maker", "Rope maker", "text", { hint: "optional – site sheet \"Rope maker\"" }),
+      F("part_no", "Part No. (certificate / tag)", "text", { hint: "optional" }),
+      F("reel_no", "Reel No.", "text", { hint: "optional" }),
       F("bf", "Breaking force – rope certificate", "num", { unit: "kN", hint: "optional – every figure is labelled by its source", group: "Breaking force (optional)", tag: () => (K.num(rec.bf) ? K.bfNoIsoNote(rec) : "") }),
       F("bf_maker", "Breaking force – maker's data / manual", "num", { unit: "kN", hint: () => rec.bf_maker_ref ? `from ${rec.bf_maker_ref}` : "", group: "Breaking force (optional)", tag: () => (K.num(rec.bf_maker) ? K.bfNoIsoNote(rec) : "") }),
       F("grade", "Rope grade", "num", { unit: "N/mm²", hint: "for the ISO 2408 figure, e.g. 1960, 2160", group: "Breaking force (optional)" }),
@@ -224,13 +294,14 @@ const SCREENS = (r) => r.mode ? [...sectionScreens(r.mode), FINISH()] : [
       F("dmax", "Largest wire δmax", "num", { unit: "mm", req: () => rec.dmaxsrc && rec.dmaxsrc !== K.DMAX_SOURCES[2], show: () => rec.dmaxsrc && rec.dmaxsrc !== K.DMAX_SOURCES[2] }),
       F("dmax_est", `Show ${K.DMAX_EST_LABEL}?`, "radio", { opts: ["yes", ""], labels: ["Yes – information only", "No"], hint: "optional; never sets the LF limit" }),
     ],
-    top: () => { const c = K.compute(rec), b = c.bf, dd = c.dia;
+    top: () => `<div class="ocrcard"><button type="button" class="p wide" data-ocr="1">📷 Read from photo – certificate or tag</button><small>Reads diameter, construction, grade, part / reel No. on the phone, offline; you accept or change each value.</small></div>`,
+    bottom: () => { const c = K.compute(rec), b = c.bf, dd = c.dia;
       return (c.D ? `<div class="calc"><b>Measured diameter ${K.r1(c.D, 2)} mm</b><small>mean of ${c.da} and ${c.db} mm at the widest point – selects the head and liners</small><i class="src">PRO-AIC-0608 C2; owner's ruling D2</i></div>` : "")
         + (dd ? `<div class="calc${dd.amber ? " amberbox" : ""}"><b>Diameter change: ${dd.base && dd.pct != null ? `${dd.kind === "increase" ? "+" : dd.kind === "decrease" ? "−" : ""}${K.r1(dd.pct, dd.kind === "decrease" ? 2 : 1)} % on the ${esc(dd.base.label)} ${dd.base.v} mm${dd.amber ? " – check (advice only)" : ""}` : "no d_ref or as-made diameter"}</b><small>${esc([dd.text, dd.nomText].filter(Boolean).join(" · "))}</small><i class="src">${esc(dd.src)}</i></div>` : "")
         + pairHTML(c)
         + (b ? `<div class="calc"><b>Breaking-force check: ${b.ok ? `certificate ${K.r1(b.bf, 1)} kN vs Fmin ${K.r1(b.Fmin, 1)} kN` : "no check"}</b><small>${esc(b.ok ? `${b.amber ? "⚠ " + b.amber.text + " " : ""}${b.full} Advice only – nothing is changed.` : b.why)}</small><i class="src">${esc(K.BF_SRC)}</i></div>` : "")
         + (c.dEst ? `<div class="calc est"><b>${esc(K.DMAX_EST_LABEL)}: ${c.dEst.value != null ? `${c.dEst.value.toFixed(2)} mm – estimated` : "not given"}</b><small>${esc(c.dEst.value != null ? c.dEst.text : c.dEst.why)}</small>${c.dEst.src ? `<i class="src">${esc(c.dEst.src)}</i>` : ""}</div>` : ""); } },
-  { id: "results", group: "Results", title: "Filled in for this rope", accept: () => "Check the working. An automatic value can be changed only with a reason, saved with the time.|Rope Record", results: true, fields: [] },
+  { id: "results", group: "Results", chip: "Filled in", title: "Filled in for this rope", accept: () => "Check the working. An automatic value can be changed only with a reason, saved with the time.|Rope Record", results: true, fields: [] },
   ...headScreens(1).filter((s) => !s.show || s.show()),
   ...(r.h2on === "yes" ? headScreens(2).filter((s) => !s.show || s.show()) : []),
   ...(isRef(r) ? [{ id: "sections", group: "Sections", title: "Reference rope sections", accept: () => "Every distance from the datum in one direction; no minus signs.|PRO-AIC-0608 §5.3, D1",
@@ -249,7 +320,13 @@ const keep = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); retur
 const saveDraft = () => { if (rec) keep(DRAFT, { rec, cur }); };
 const shown = (f) => !f.show || f.show();
 const required = (f) => shown(f) && (typeof f.req === "function" ? f.req() : !!f.req);
-const missing = (s) => s.fields.filter((f) => required(f) && String(rec[f.id] ?? "").trim() === "").map((f) => (typeof f.label === "function" ? f.label() : f.label));
+const missingF = (s) => s.fields.filter((f) => required(f) && String(rec[f.id] ?? "").trim() === "");
+const missing = (s) => missingF(s).map((f) => (typeof f.label === "function" ? f.label() : f.label));
+// RR-a: "Still needed" - each box on its own line, a link that scrolls to it and puts the cursor in it
+function goField(id) {
+  const el = document.getElementById(id) || document.querySelector(`#fields [name="${id}"]`), box = document.querySelector(`#fields [data-f="${id}"]`);
+  if (box) box.scrollIntoView({ block: "center" }); if (el) { try { el.focus({ preventScroll: true }); } catch { el.focus(); } }
+}
 const probs = () => K.checks(rec);
 const openRed = (s, list = probs()) => K.unresolved(list, rec).filter((x) => x.screen === s.id);
 const stepDone = (i) => missing(screens[i]).length === 0 && openRed(screens[i]).length === 0;
@@ -262,19 +339,33 @@ function input(f) {
   const tg = typeof f.tag === "function" ? f.tag() : f.tag;   // 1.8.1: an information tag shown beside the box (never red)
   const hint = (ht ? `<small>${esc(ht)}</small>` : "") + (tg ? `<p class="infotag">ℹ ${esc(tg)}</p>` : "");
   const star = required(f) ? ' <i class="req">required</i>' : "";
-  const filled = rec.auto && rec.auto[f.id] != null && String(rec[f.id] ?? "") === rec.auto[f.id] ? ' <i class="filled">filled in</i>' : rec.changes && rec.changes[f.id] ? ' <i class="filled chg">changed – recorded</i>' : "";
+  // 1.10.0 (UI check): every filled value says where it came from
+  const fsrc = rec.autoSrc && rec.autoSrc[f.id];
+  const filled = rec.auto && rec.auto[f.id] != null && String(rec[f.id] ?? "") === rec.auto[f.id] ? ` <i class="filled">filled in${fsrc ? " – from " + esc(fsrc) : ""}</i>`
+    : rec.fromPhoto && rec.fromPhoto[f.id] && String(rec[f.id] ?? "") === String(rec.fromPhoto[f.id].value) ? ` <i class="filled">${esc(K.fromPhotoText(rec.fromPhoto[f.id]))}</i>`
+    : f.id === "insp_at" && rec.inspDefault != null && String(v) === rec.inspDefault ? ' <i class="filled">filled in – from the time this record was started; change it if the inspection was at another time</i>'
+    : rec.carried && rec.carried[f.id] != null && String(rec[f.id] ?? "") === rec.carried[f.id] ? ' <i class="filled">from the set-up calculator</i>'
+    : rec.changes && rec.changes[f.id] ? ' <i class="filled chg">changed – recorded</i>' : "";
   const opts = typeof f.opts === "function" ? f.opts() : f.opts, labels = typeof f.labels === "function" ? f.labels() : f.labels;
   if (f.kind === "radio") return `<fieldset class="radio fw" data-f="${f.id}"><legend>${esc(typeof f.label === "function" ? f.label() : f.label)}${star}${filled}</legend>${hint}${opts.map((o, k) =>
     `<label class="opt"><input type="radio" name="${f.id}" value="${esc(o)}" ${v === o ? "checked" : ""}><span>${esc(labels ? labels[k] : o)}</span></label>`).join("")}</fieldset>`;
   const lab = `<span class="lab">${esc(typeof f.label === "function" ? f.label() : f.label)}${star}${filled}</span>${hint}`;
   const ov = (o) => (typeof o === "object" ? o.value : o), ol = (o) => (typeof o === "object" ? o.label : o);
   if (f.kind === "select") return `<label class="f fw" data-f="${f.id}">${lab}<select id="${f.id}"><option value="">– choose –</option>${opts.map((o) => `<option value="${esc(ov(o))}" ${v === ov(o) ? "selected" : ""}>${esc(ol(o))}</option>`).join("")}</select></label>`;
+  if (f.kind === "act") return `<div class="fw act" data-f="${f.id}">${f.html()}</div>`;     // 1.10.0: buttons in the list (Add pass)
   if (f.kind === "textarea") return `<label class="f fw" data-f="${f.id}">${lab}<textarea id="${f.id}" rows="4">${esc(v)}</textarea></label>`;
-  const attrs = { num: 'type="text" inputmode="decimal" autocomplete="off"', snum: 'type="text" inputmode="decimal" autocomplete="off"', int: 'type="text" inputmode="numeric" autocomplete="off"', date: 'type="date"', time: 'type="time"', text: 'type="text" autocomplete="off"' }[f.kind];
+  const attrs = { num: 'type="text" inputmode="decimal" autocomplete="off"', snum: 'type="text" inputmode="decimal" autocomplete="off"', int: 'type="text" inputmode="numeric" autocomplete="off"', date: 'type="date"', time: 'type="time"', datetime: 'type="datetime-local"', text: 'type="text" autocomplete="off"' }[f.kind];
   const dl = f.list ? (typeof f.list === "function" ? f.list() : f.list) : null;     // 1.9.0: offered values (typed before on this phone)
-  return `<label class="f fw" data-f="${f.id}">${lab}<span class="in">${f.kind === "snum" ? `<button type="button" class="neg" data-neg="${f.id}" aria-label="plus or minus">±</button>` : ""}<input id="${f.id}" ${attrs} value="${esc(v)}"${dl ? ` list="dl-${f.id}"` : ""}>${unit}</span>${dl ? `<datalist id="dl-${f.id}">${dl.map((o) => `<option value="${esc(o)}"></option>`).join("")}</datalist>` : ""}</label>`;
+  // 1.10.0: register choices as big buttons (gloves) - tap the one on the plate
+  const pk = f.picks ? f.picks() : [];
+  const picks = pk.length ? `<span class="picks"><small>Tap the one on the plate:</small>${pk.map((o) => `<button type="button" class="pick${String(v) === o ? " on" : ""}" data-pick="${f.id}" data-v="${esc(o)}">${esc(o)}</button>`).join("")}</span>` : "";
+  return `<label class="f fw" data-f="${f.id}">${lab}${picks}<span class="in">${f.kind === "snum" ? `<button type="button" class="neg" data-neg="${f.id}" aria-label="plus or minus">±</button>` : ""}<input id="${f.id}" ${attrs} value="${esc(v)}"${dl ? ` list="dl-${f.id}"` : ""}>${unit}</span>${dl ? `<datalist id="dl-${f.id}">${dl.map((o) => `<option value="${esc(o)}"></option>`).join("")}</datalist>` : ""}</label>`;
 }
-const srcLine = (t) => { const [a, b] = t.split("|"); return `<p class="accept">${a}</p>${b ? `<i class="src">${esc(b)}</i>` : ""}`; };
+// RR-a (1.10.0): the owner's rulings and dates stay in About and the CSV, not on the engineer's cards
+const topSplit = (t) => { const out = []; let d = 0, cur = ""; for (const ch of t) { if (ch === "(") d++; if (ch === ")") d = Math.max(0, d - 1); if (ch === ";" && !d) { out.push(cur); cur = ""; } else cur += ch; } out.push(cur); return out.map((x) => x.trim()).filter(Boolean); };
+const cardSrc = (t) => topSplit(String(t || "")).filter((x) => !/^(owner's|owner)\b/i.test(x)).map((x) => x.replace(/\s*\((?:owner's|owner)\b[^)]*\)/gi, "")).join("; ").trim();
+const cardText = (t) => String(t || "").replace(/\s*\((?:owner's|owner)\b[^)]*\)/gi, "");
+const srcLine = (t) => { const [a, b] = t.split("|"), src = cardSrc(b); return `<p class="accept">${cardText(a)}</p>${src ? `<i class="src">${esc(src)}</i>` : ""}`; };
 
 // 1.8.0 item 2: (a) MRT Table C.1 and (b) visible broken wires Table 3 / 4, side by side, never merged.
 function pairHTML(c) {
@@ -319,6 +410,7 @@ function highlight(list) {
 function drawLive() {
   const s = screens[cur], c = K.compute(rec), all = K.checks(rec, c);
   $("#top").innerHTML = s.top ? s.top() : "";
+  $("#bottom").innerHTML = s.bottom ? s.bottom() : "";
   $("#accept").innerHTML = s.accept ? srcLine(s.accept()) : "";
   let html = "";
   if (s.results) html += resultsHTML(c);
@@ -327,6 +419,8 @@ function drawLive() {
     html += all.length ? `<h3>${all.filter((x) => x.level === "red").length} red, ${all.filter((x) => x.level === "amber").length} amber</h3>${problemList(all, true)}` : `<p class="okbox">No problems found.</p>`;
     if (open.length) html += `<p class="stop">${open.length} red problem(s) still need fixing or a reason before saving.</p>`;
   } else html += problemList(all.filter((x) => x.screen === s.id), true);
+  const miss = s.finish ? [] : missingF(s);
+  if (miss.length) html += `<div class="needbox"><h3>Still needed on this screen</h3>${miss.map((f) => `<button type="button" class="needi" data-need="${esc(f.id)}">${esc(typeof f.label === "function" ? f.label() : f.label)} ›</button>`).join("")}</div>`;
   $("#live").innerHTML = html;
   drawProbs(all); highlight(all.filter((x) => x.screen === s.id)); drawBar(all);
 }
@@ -337,26 +431,30 @@ function drawBar(all = probs()) {
   if (s.finish) {
     $("#next").hidden = true; $("#save").hidden = false; $("#share").hidden = false;
     const notDone = screens.findIndex((_, i) => i !== cur && !stepDone(i));
-    $("#need").textContent = notDone >= 0 ? `Not finished: ${screens[notDone].title}` : K.unresolved(all, rec).length ? `${K.unresolved(all, rec).length} red problem(s) need a fix or a reason` : "";
+    $("#need").textContent = notDone >= 0 ? `Not finished: ${cardText(screens[notDone].title)}` : K.unresolved(all, rec).length ? `${K.unresolved(all, rec).length} red problem(s) need a fix or a reason` : "";
   } else {
     $("#next").hidden = false; $("#save").hidden = true; $("#share").hidden = true;
     $("#next").disabled = miss.length > 0 || red.length > 0;
-    $("#need").textContent = miss.length ? `Still needed: ${miss.join(", ")}` : red.length ? "Fix the red problem or give a reason to continue" : "";
+    $("#need").innerHTML = miss.length ? `<button type="button" class="needgo" data-need="${esc(missingF(s)[0].id)}">Still needed: ${miss.length === 1 ? esc(miss[0]) : `${miss.length} boxes – first: ${esc(miss[0])}`} ›</button>` : red.length ? "Fix the red problem or give a reason to continue" : "";
   }
 }
 
 function drawSteps() {
   const reach = rec.reach ?? 0;
-  $("#steps").innerHTML = screens.map((s, i) => `<button type="button" class="chip ${i === cur ? "on" : ""} ${i < reach ? "done" : ""}" data-go="${i}" ${i > reach ? "disabled" : ""}>${esc(s.chip || (s.step ? s.step + " " : "") + s.title.replace(/^Head \d · /, ""))}</button>`).join("");
+  $("#steps").innerHTML = screens.map((s, i) => `<button type="button" class="chip ${i === cur ? "on" : ""} ${i < reach ? "done" : ""}" data-go="${i}" ${i > reach && i !== cur ? "disabled" : ""}${i === cur ? ' aria-current="step"' : ""}>${esc(s.chip || (s.step ? s.step + " " : "") + (s.short || s.title.replace(/^Head \d · /, "")))}</button>`).join("");
   const on = $("#steps .on"); if (on) on.scrollIntoView({ block: "nearest", inline: "center" });
 }
 
 // Filled in from an earlier answer (1.7.0 rule 1): set when the box is empty or still holds the earlier filled-in value;
 // a value the engineer typed is never overwritten. rec.auto keeps the filled-in values, rec.changes the engineer's changes.
 function applyAuto() {
-  rec.auto = rec.auto || {}; rec.changes = rec.changes || {};
+  rec.auto = rec.auto || {}; rec.changes = rec.changes || {}; rec.autoSrc = rec.autoSrc || {};
   const av = K.autoValues(rec);
-  for (const [f, { value }] of Object.entries(av)) {
+  // 1.10.0: a value filled from an earlier answer that no longer gives it (e.g. the head model changed) is taken away
+  // again - only when it is still exactly the filled-in value (never a value the engineer typed)
+  for (const f of Object.keys(rec.autoSrc)) if (!(f in av)) { if (rec.auto[f] != null && String(rec[f] ?? "") === rec.auto[f]) rec[f] = ""; delete rec.auto[f]; delete rec.autoSrc[f]; delete rec.changes[f]; }
+  for (const [f, { value, src }] of Object.entries(av)) {
+    rec.autoSrc[f] = src;
     const cur = String(rec[f] ?? "").trim(), prev = rec.auto[f];
     if (cur === "" || (prev != null && cur === prev)) { rec[f] = value; rec.auto[f] = value; }
     else if (prev != null) rec.auto[f] = value;            // typed by the engineer earlier: kept; a value typed before 1.7.0 is not marked
@@ -377,7 +475,7 @@ function draw() {
   if (cur >= screens.length) cur = screens.length - 1;
   const s = screens[cur];
   $("#calc").hidden = true; $("#home").hidden = true; $("#about").hidden = true; $("#form").hidden = false; $("#bar").hidden = false;
-  $("#where").textContent = `${s.group}${s.step ? " · " + s.step : ""} · screen ${cur + 1} of ${screens.length}`;
+  $("#where").textContent = `${s.group}${s.step ? " · " + s.step : ""} · ${cur + 1} of ${screens.length}`;
   $("#title").textContent = s.title;
   if (s.id.endsWith("-c4") && !rec[s.id.replace(/-c4$/, "") + "_cal_time"]) { const d = new Date(); rec[s.id.replace(/-c4$/, "") + "_cal_time"] = `${p2(d.getHours())}:${p2(d.getMinutes())}`; }
   let html = "", g = null;
@@ -389,6 +487,7 @@ function draw() {
   if (g) html += "</div>";
   if (s.custom) html += s.custom();
   $("#fields").innerHTML = html;
+  document.querySelectorAll(".nextrow").forEach((x) => x.remove()); if ($("#msg").hidden) $("#save").textContent = "Save record";
   drawSteps(); drawLive(); saveDraft();
 }
 
@@ -450,7 +549,14 @@ function overrideDialog(key) {
 }
 
 // ---------------- events ----------------
-$("#fields").addEventListener("input", (e) => { const t = e.target; if (t.matches("input[type=radio]") || !t.id) return; rec[t.id] = t.value; noteChange(t.id); saveDraft(); drawLive(); });
+$("#fields").addEventListener("input", (e) => { const t = e.target; if (t.matches("input[type=radio]") || !t.id) return;
+  // the test date follows the date of inspection on site, unless the engineer set it to another day
+  if (t.id === "insp_at" && /^\d{4}-\d{2}-\d{2}/.test(t.value) && (!rec.date || rec.date === String(rec.insp_at || "").slice(0, 10))) { rec.date = t.value.slice(0, 10); const d = $("#date"); if (d) d.value = rec.date; }
+  rec[t.id] = t.value;
+  // 1.10.0: what sits beside the box follows the typing - the on-site time's "filled in" tag, the "Remove pass (empty)" button
+  if (t.id === "insp_at") { const tg = document.querySelector('#fields [data-f="insp_at"] .filled'); if (tg && t.value !== rec.inspDefault) tg.remove(); }
+  const act = t.closest(".sec") && t.closest(".sec").querySelector(".fw.act"), af = act && screens[cur] && screens[cur].fields.find((x) => x.id === act.dataset.f);
+  if (af && af.html) act.innerHTML = af.html(); noteChange(t.id); saveDraft(); drawLive(); });
 $("#fields").addEventListener("focusout", (e) => { const t = e.target; if (t.matches("input:not([type=radio]), textarea") && t.id) { if (t.id === "dnom") { const f = screens[cur].fields.find((x) => x.id === "asrc"), el = document.querySelector('[data-f="asrc"]'); if (f && el) el.outerHTML = input(f); } liveCheck(t.id); } });
 // a typed box changes what is filled in (construction text -> class / core; caliper readings -> liner): redraw when the
 // engineer leaves the box for something outside the form, keeping the other boxes as typed
@@ -468,11 +574,13 @@ $("#fields").addEventListener("change", (e) => {
   if (t.matches("select, input[type=radio]")) { draw(); liveCheck(t.name || t.id); } else { saveDraft(); drawLive(); }
 });
 $("#fields").addEventListener("click", (e) => {
+  const pb = e.target.closest("[data-pick]"); if (pb) { e.preventDefault(); rec[pb.dataset.pick] = pb.dataset.v; noteChange(pb.dataset.pick); saveDraft(); draw(); liveCheck(pb.dataset.pick); return; }
   const b = e.target.closest("[data-neg]"); if (!b) return;
   const inp = document.getElementById(b.dataset.neg), v = inp.value.trim();
   inp.value = v.startsWith("-") ? v.slice(1) : "-" + v; rec[inp.id] = inp.value; saveDraft(); drawLive(); inp.focus();
 });
 document.addEventListener("click", (e) => {
+  const nd = e.target.closest("[data-need]"); if (nd) { goField(nd.dataset.need); return; }
   const g = e.target.closest("[data-go-s]"); if (g) { if (!$("#modal").hidden) closeModal(); const i = screens.findIndex((s) => s.id === g.dataset.goS); if (i >= 0) { cur = i; draw(); scrollTo(0, 0); } return; }
   const r = e.target.closest("[data-reason]"); if (r) { reasonDialog(r.dataset.reason); return; }
   const o = e.target.closest("[data-ovr]"); if (o) overrideDialog(o.dataset.ovr);
@@ -499,9 +607,10 @@ async function photoDel(id) { photoMem.delete(id); try { const db = await idb();
 async function photosFor(r) {
   const out = {};
   for (const e of r.cond || []) for (const p of e.photos || []) out[p.id] = await photoGet(p.id);
+  for (const p of r.photos || []) out[p.id] = await photoGet(p.id);     // 1.10.0 site photos
   return out;
 }
-const hasPhotos = (r) => (r.cond || []).some((e) => (e.photos || []).length);
+const hasPhotos = (r) => (r.cond || []).some((e) => (e.photos || []).length) || (r.photos || []).length > 0;
 // a picture taken or chosen on the phone -> JPEG, long side at most 1600 px
 async function readPhoto(file) {
   const url = URL.createObjectURL(file), img = new Image();
@@ -535,7 +644,7 @@ function condDialog(n, id) {
     <label class="f" data-c="corr"><span class="lab">Corrosion</span><small>${esc(K.CORR_SRC)}</small>${sel("ce_corr", K.CORR, K.CORR_LABELS, e.corr)}</label>
     <label class="f" data-c="corr_o" id="ce_corr_o_w" ${e.corr === K.OTHER ? "" : "hidden"}><span class="lab">Corrosion (other)</span><small>kept for review</small><span class="in"><input id="ce_corr_o" type="text" autocomplete="off" value="${esc(e.corr_o)}"></span></label>
     ${box("bw", "Visible broken wires (count)", e.bw, "", "outer breaks seen at this position; 0 if none seen", "numeric")}
-    <div class="sec"><h3>Diameter (two readings at 90°)</h3>${box("da", "Reading 1", e.da, "mm", "blank if not measured")}${box("db", "Reading 2 at 90° to reading 1", e.db, "mm")}<p id="ce_dia" class="calc"></p></div>
+    <div class="sec"><h3>Diameter (two readings at 90°)</h3>${box("da", "Reading 1", e.da, "mm", "blank if not measured")}${box("db", "Reading 2 at 90° to reading 1", e.db, "mm")}<ul id="ce_warn" class="checks"></ul><p id="ce_dia" class="calc"></p></div>
     <div class="sec"><h3>Photos</h3><div id="ce_photos"></div>
       <label class="photo-in"><input id="ce_file" type="file" accept="image/*" capture="environment"><span>📷 Take or add a photo</span></label></div>
     <ul id="ce_probs" class="checks"></ul>
@@ -552,7 +661,10 @@ function condDialog(n, id) {
       e.corr = q("#ce_corr").value; q("#ce_corr_o_w").hidden = e.corr !== K.OTHER;
       const pr = K.condProblems(e), wn = K.condWarnings(rec, e), d = K.condDiameter(rec, e);
       el.querySelectorAll("[data-c]").forEach((x) => x.classList.toggle("p-red", pr.some(([f]) => f === x.dataset.c)));
-      q("#ce_dia").hidden = !d; q("#ce_dia").innerHTML = d ? `<b>Mean ${d.mean} mm${d.change ? ` · ${esc(d.change)}` : ""}</b><small>${esc(d.text || "")} Information only.</small>` : "";
+      // RR-a (1.10.0): a likely slip is shown FIRST, under the readings; the mean and change only after it, small
+      q("#ce_warn").innerHTML = wn.map(([, t]) => `<li class="amber"><b>Check:</b> ${esc(t)}</li>`).join("");
+      q("#ce_dia").hidden = !d; q("#ce_dia").classList.toggle("muted", wn.length > 0);
+      q("#ce_dia").innerHTML = !d ? "" : wn.length ? `<small>Mean ${d.mean} mm${d.change ? ` · ${esc(d.change)}` : ""} – check the readings first.</small>` : `<b>Mean ${d.mean} mm${d.change ? ` · ${esc(d.change)}` : ""}</b><small>${esc(d.text || "")} Information only.</small>`;
       q("#ce_probs").innerHTML = [...(photoErr ? [`<li class="red"><b>Photo:</b> ${esc(photoErr)}</li>`] : []), ...pr.map(([, t]) => `<li class="red"><b>Needed:</b> ${esc(t)}</li>`), ...wn.map(([, t]) => `<li class="amber"><b>Check:</b> ${esc(t)}</li>`)].join("");
       q("#m-save").disabled = pr.length > 0;
     };
@@ -569,7 +681,8 @@ function condDialog(n, id) {
       }
     });
     el.addEventListener("click", (ev) => { const r = ev.target.closest("[data-prm]"); if (r) { e.photos = e.photos.filter((x) => x.id !== r.dataset.prm); drawPhotos(); } });
-    q("#m-cancel").addEventListener("click", () => { added.forEach(photoDel); closeModal(); });
+    const start = JSON.stringify({ ...e, photos: e.photos.map((x) => x.id) });
+    q("#m-cancel").addEventListener("click", () => { upd(); discardAsk(JSON.stringify({ ...e, photos: e.photos.map((x) => x.id) }) !== start, () => { added.forEach(photoDel); closeModal(); }, el); });
     q("#m-save").addEventListener("click", () => {
       upd(); if (K.condProblems(e).length) return;
       e.time = stamp(); rec.cond = (rec.cond || []).filter((x) => x.id !== e.id); rec.cond.push(e);
@@ -579,6 +692,153 @@ function condDialog(n, id) {
     drawPhotos();
   });
 }
+function discardAsk(changed, go, el) {
+  if (!changed) { go(); return; }
+  if (el.querySelector(".discard")) return;
+  const d = document.createElement("div"); d.className = "discard stopbox";
+  d.innerHTML = `<p><b>Throw away what you typed in this entry?</b></p><div class="row"><button type="button" class="p" data-keep="1">Keep editing</button><button type="button" data-drop="1">Throw it away</button></div>`;
+  el.querySelector(".row:last-of-type").before(d); d.scrollIntoView({ block: "center" });
+  d.querySelector("[data-keep]").addEventListener("click", () => d.remove()); d.querySelector("[data-drop]").addEventListener("click", go);
+}
+
+// ---------------- 1.10.0 site photos ----------------
+const photoBtn = (n, kind, label) => `<button type="button" class="wide" data-padd="${n}" data-kind="${esc(kind)}">📷 ${esc(label)}</button>`;
+function photoListHTML(n) {
+  const list = K.photosOf(rec, n), kinds = K.photoKindsFor(n);
+  const item = (p) => `<li><b>${esc(K.photoKindLabel(p.kind))}</b><small>${p.off ? "not a place on the rope" : `${esc(p.at)} m from the datum`}${String(p.note || "").trim() ? " · " + esc(p.note) : ""}</small>
+      <span class="row"><button type="button" data-pedit="${esc(p.id)}">Edit</button><button type="button" data-pdel="${esc(p.id)}">Delete</button></span></li>`;
+  return `<div class="sec"><h3>Standard photos – ${esc(K.secTitle(rec, n))}</h3>${kinds.map((k) => { const have = list.filter((p) => p.kind === k.key);
+      return have.length ? `<ul class="conds">${have.map(item).join("")}</ul>` : `<p class="note">${esc(k.label)}: not taken yet (${esc(k.hint)}).</p>${photoBtn(n, k.key, k.label)}`; }).join("")}</div>
+    <div class="sec"><h3>More photos</h3>${list.filter((p) => !kinds.some((k) => k.key === p.kind)).length ? `<ul class="conds">${list.filter((p) => !kinds.some((k) => k.key === p.kind)).map(item).join("")}</ul>` : `<p class="note">None yet. Add any photo with its place on the rope and a short note.</p>`}
+    <button type="button" class="p wide" data-padd="${n}" data-kind="${K.PHOTO_OTHER}">+ Add another photo</button></div>`;
+}
+function photoDialog(n, kind, id) {
+  const old = id ? (rec.photos || []).find((x) => x.id === id) : null;
+  const k = K.PHOTO_KINDS.find((x) => x.key === (old ? old.kind : kind));
+  const p = old ? structuredClone(old) : { id: uid("s"), sec: n, kind: k ? k.key : K.PHOTO_OTHER, at: "", off: k ? !k.onRope : false, note: "", has: false };
+  let fresh = null, err = "";
+  const start = JSON.stringify(p);
+  modal(`<h2>${esc(K.photoKindLabel(p.kind))}</h2><p class="note">${esc(K.secTitle(rec, n))} · ${esc(ropeLine(rec))}</p>
+    <div id="sp_pic"></div><label class="photo-in"><input id="sp_file" type="file" accept="image/*" capture="environment"><span id="sp_take">📷 Take or add the photo</span></label>
+    <label class="f" data-c="at"><span class="lab">Position along the rope</span><small>metres from the datum (where the head, the mark or the damage is)</small><span class="in"><input id="sp_at" type="text" inputmode="decimal" autocomplete="off" value="${esc(p.at)}"><span class="unit">m</span></span></label>
+    <label class="opt"><input id="sp_off" type="checkbox" ${p.off ? "checked" : ""}><span>Not a place on the rope (certificate, tag, display)</span></label>
+    <label class="f" data-c="note"><span class="lab">Short note${p.kind === K.PHOTO_OTHER ? ' <i class="req">required</i>' : ""}</span><small>what it shows – at most ${K.PHOTO_NOTE_MAX} characters</small><textarea id="sp_note" rows="2" maxlength="${K.PHOTO_NOTE_MAX + 50}">${esc(p.note)}</textarea></label>
+    <ul id="sp_probs" class="checks"></ul>
+    <div class="row"><button type="button" id="m-cancel">Cancel</button><button type="button" class="p" id="m-save" disabled>Save photo</button></div>`, (el) => {
+    const q = (x) => el.querySelector(x);
+    const pic = async () => { const d = fresh ? fresh.data : p.has ? await photoGet(p.id) : null; q("#sp_pic").innerHTML = d ? `<img class="spimg" src="${d}" alt="">` : p.has ? `<p class="note">picture not on this phone</p>` : ""; q("#sp_take").textContent = d || p.has ? "📷 Take it again" : "📷 Take or add the photo"; };
+    const upd = () => {
+      p.at = q("#sp_at").value.trim(); p.off = q("#sp_off").checked; p.note = q("#sp_note").value; q("[data-c=at]").hidden = p.off;
+      const pr = K.sitePhotoProblems(p);
+      el.querySelectorAll("[data-c]").forEach((x) => x.classList.toggle("p-red", pr.some(([f]) => f === x.dataset.c) && (x.dataset.c !== "note" || p.note.trim() !== "" || p.has)));
+      q("#sp_probs").innerHTML = [...(err ? [`<li class="red"><b>Photo:</b> ${esc(err)}</li>`] : []), ...pr.map(([, t]) => `<li class="red"><b>Needed:</b> ${esc(t)}</li>`)].join("");
+      q("#m-save").disabled = pr.length > 0;
+    };
+    el.addEventListener("input", upd); el.addEventListener("change", async (ev) => {
+      if (ev.target.id === "sp_file" && ev.target.files && ev.target.files[0]) {
+        err = "";
+        try { fresh = await readPhoto(ev.target.files[0]); p.has = true; p.mime = "image/jpeg"; p.width = fresh.width; p.height = fresh.height; p.bytes = fresh.bytes; }
+        catch { err = "That file could not be read as a picture – take the photo again."; }
+        ev.target.value = ""; await pic();
+      }
+      upd();
+    });
+    q("#m-cancel").addEventListener("click", () => { upd(); discardAsk(!!fresh || JSON.stringify(p) !== start, closeModal, el); });
+    q("#m-save").addEventListener("click", async () => {
+      upd(); if (K.sitePhotoProblems(p).length) return;
+      if (fresh) { const ok = await photoPut(p.id, fresh.data); if (!ok) finishMsg("WARNING: the phone would not keep the photo – save and share this record before closing the app."); }
+      p.note = p.note.trim(); if (p.off) p.at = ""; p.time = stamp();
+      rec.photos = (rec.photos || []).filter((x) => x.id !== p.id); rec.photos.push(p);
+      closeModal(); saveDraft(); draw();
+    });
+    pic(); upd();
+  });
+}
+function photoDelete(id) {
+  const p = (rec.photos || []).find((x) => x.id === id); if (!p) return;
+  modal(`<h2>Delete this photo?</h2><p>${esc(K.photoKindLabel(p.kind))}${p.off ? "" : `, ${esc(p.at)} m`}. It is removed from this record when the record is saved again.</p>
+    <div class="row"><button type="button" id="m-cancel">Keep it</button><button type="button" class="p" id="m-go">Delete</button></div>`, (el) => {
+    el.querySelector("#m-cancel").addEventListener("click", closeModal);
+    el.querySelector("#m-go").addEventListener("click", () => { rec.photos = rec.photos.filter((x) => x.id !== id); photoDel(id); closeModal(); saveDraft(); draw(); });
+  });
+}
+$("#fields").addEventListener("click", (e) => {
+  const a = e.target.closest("[data-padd]"), ed = e.target.closest("[data-pedit]"), de = e.target.closest("[data-pdel]");
+  if (a) photoDialog(+a.dataset.padd, a.dataset.kind); else if (ed) photoDialog(+screens[cur].id.replace("photos", ""), null, ed.dataset.pedit); else if (de) photoDelete(de.dataset.pdel);
+});
+
+// ---------------- 1.10.0 read from photo (item 6; kept - owner Q-R2, 30-Nov-2026) ----------------
+// The text reader (vendor/ocr: Tesseract.js, offline, about 7 MB in its own cache) is loaded only when asked. Local paths
+// only - the library's own default addresses on the internet are never used; nothing leaves the phone.
+const SIMD_OK = (() => { try { return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11])); } catch { return false; } })();
+let ocrLib = null;
+const loadScript = (src) => new Promise((res, rej) => { const t = document.createElement("script"); t.src = src; t.onload = res; t.onerror = () => rej(new Error("the reader could not start")); document.head.append(t); });
+async function ocrRead(dataUrl) {
+  if (!ocrLib) { await loadScript("./vendor/ocr/tesseract.min.js"); ocrLib = self.Tesseract; }
+  const w = await ocrLib.createWorker("eng", 1, { workerPath: "./vendor/ocr/worker.min.js", corePath: "./vendor/ocr/tesseract-core-simd-lstm.wasm.js", langPath: "./vendor/ocr", gzip: true, cacheMethod: "none", workerBlobURL: false, logger: () => {} });
+  try { return (await w.recognize(dataUrl)).data.text; } finally { await w.terminate(); }
+}
+// grey, contrast stretched, table lines taken out, long side 2000 px: a cleaner page for the reader (calc.js ocrClean; the colour photo is kept as taken)
+async function ocrPrep(file) {
+  const url = URL.createObjectURL(file), img = new Image();
+  try { await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error("not a picture")); img.src = url; }); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+  const sc = Math.min(1, 2000 / Math.max(img.naturalWidth, img.naturalHeight)), w = Math.round(img.naturalWidth * sc), h = Math.round(img.naturalHeight * sc);
+  const cv = document.createElement("canvas"); cv.width = w; cv.height = h; const g = cv.getContext("2d"); g.drawImage(img, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h); K.ocrClean(d.data, w, h);
+  g.putImageData(d, 0, 0); return cv.toDataURL("image/png");
+}
+function ocrDialog() {
+  let found = [], photo = null, busy = false;
+  const body = (inner) => `<h2>Read from photo</h2><p class="note">Certificate, reel label or rope tag: flat, filling the screen, no glare. The phone reads it – nothing is sent anywhere.</p>${inner}`;
+  const ask = () => modal(body(`${SIMD_OK ? "" : `<p class="stop">This phone's browser cannot run the reader (it needs WebAssembly SIMD – iPhone iOS 16.4 or later, a current Chrome). Type the values instead.</p>`}
+    <label class="photo-in"><input id="oc_file" type="file" accept="image/*" capture="environment" ${SIMD_OK ? "" : "disabled"}><span>📷 Take or choose the photo</span></label><p id="oc_msg" class="note" role="status"></p>
+    <div class="row"><button type="button" id="m-cancel">Cancel</button></div>`), (el) => {
+    el.querySelector("#m-cancel").addEventListener("click", closeModal);
+    el.querySelector("#oc_file").addEventListener("change", async (ev) => {
+      const f = ev.target.files && ev.target.files[0]; if (!f || busy) return; busy = true;
+      const msg = el.querySelector("#oc_msg");
+      try {
+        if (!(await caches.match("./vendor/ocr/eng.traineddata.gz")) && !navigator.onLine) throw new Error("The reader is not on this phone yet – open the app once with signal, then try again.");
+        msg.textContent = "Reading the photo… a few seconds.";
+        photo = await readPhoto(f); const t0 = Date.now(); const text = await ocrRead(await ocrPrep(f));
+        found = K.readCertText(text, rec); show(Math.round((Date.now() - t0) / 100) / 10, text);
+      } catch (e) { msg.textContent = (e && /not on this phone/.test(e.message)) ? e.message : "The photo could not be read – take it again, flat and without glare, or type the values."; busy = false; }
+    });
+  });
+  // Q-R7 (owner 30-Nov-2026): each value read is shown in its own box with its source line; the engineer taps Accept, or
+  // changes the value first. Nothing is accepted until tapped. The typed boxes on the screen stay for when there is no photo.
+  const show = (secs, text) => { const acc = found.map(() => false);
+    modal(body(`<img class="spimg" src="${photo.data}" alt="">
+    ${found.length ? `<p>Found (read in ${secs} s). Check each against the photo: tap <b>Accept</b>, or change the value first.</p><div class="ocrlist">${found.map((x, i) => `<div class="ocrrow${x.warn ? " warn" : ""}" data-row="${i}">
+      <label class="f"><span class="lab">${esc(x.label)}</span><small>line ${x.line}: '${esc(x.text)}'</small>${x.replaces ? `<small class="amb">replaces ${esc(x.replaces)} – accept only if the photo is right</small>` : ""}${x.warn ? `<small class="amb">${esc(x.warn)}</small>` : ""}${x.field === "d_cert" && !x.warn ? `<small class="amb">confirm it is this rope's</small>` : ""}
+      <span class="in"><input type="text" data-ov="${i}" value="${esc(x.value)}" autocomplete="off" ${["dnom", "d_cert", "grade"].includes(x.field) ? 'inputmode="decimal"' : ""}></span></label>
+      <button type="button" class="acc" data-acc="${i}" aria-pressed="false">Accept</button></div>`).join("")}</div>`
+      : `<p class="stop">Nothing recognised on this photo.</p><p class="note">Take it again closer, flat, without glare – or type the values.</p>`}
+    <details><summary>All the text read</summary><pre class="ocrtext">${esc(text)}</pre></details>
+    <div class="row"><button type="button" id="m-again">Take it again</button>${found.length ? `<button type="button" class="p" id="m-use" disabled>Fill in the accepted values</button>` : ""}<button type="button" id="m-cancel">Cancel</button></div>`), (el) => {
+    const val = (i) => el.querySelector(`[data-ov="${i}"]`).value.trim();
+    const upd = () => { found.forEach((_, i) => { const b = el.querySelector(`[data-acc="${i}"]`); b.classList.toggle("on", acc[i]); b.setAttribute("aria-pressed", String(acc[i])); b.textContent = acc[i] ? "✓ Accepted" : "Accept"; });
+      const n = acc.filter(Boolean).length, u = el.querySelector("#m-use"); if (u) { u.disabled = !n; u.textContent = n ? `Fill in the ${n} accepted value${n > 1 ? "s" : ""}` : "Fill in the accepted values"; } };
+    el.addEventListener("click", (ev) => { const b = ev.target.closest("[data-acc]"); if (!b) return; const i = +b.dataset.acc; if (!acc[i] && !val(i)) return; acc[i] = !acc[i]; upd(); });
+    el.addEventListener("input", (ev) => { const t = ev.target.closest("[data-ov]"); if (t && !t.value.trim()) { acc[+t.dataset.ov] = false; upd(); } });
+    el.querySelector("#m-cancel").addEventListener("click", closeModal);
+    el.querySelector("#m-again").addEventListener("click", () => { busy = false; ask(); });
+    const u = el.querySelector("#m-use"); if (u) u.addEventListener("click", async () => {
+      const use = found.map((x, i) => ({ ...x, used: val(i) })).filter((x, i) => acc[i] && x.used); if (!use.length) return;
+      // the photo is kept as the rope tag / certificate photo of section 1 (not a place on the rope), so Kuzo has the source
+      let pid = null;
+      if (K.secCount(rec)) { pid = uid("s"); if (await photoPut(pid, photo.data)) { rec.photos = rec.photos || [];
+        rec.photos.push({ id: pid, sec: 1, kind: "rope_tag", at: "", off: true, note: `read from photo: ${use.map((x) => x.label).join(", ")}`.slice(0, K.PHOTO_NOTE_MAX), has: true, mime: "image/jpeg", width: photo.width, height: photo.height, bytes: photo.bytes, time: stamp() }); } else pid = null; }
+      rec.fromPhoto = rec.fromPhoto || {};
+      for (const x of use) { rec[x.field] = x.used; rec.fromPhoto[x.field] = { value: x.used, read: x.value, changed: x.used !== x.value, photo: pid, line: x.line, text: x.text, time: stamp() }; }
+      closeModal(); saveDraft(); draw(); finishMsg(`${use.length} value${use.length > 1 ? "s" : ""} filled from the photo – each shows the line it came from.${pid ? " The photo is kept with the record (Photos)." : ""}`);
+    });
+    upd();
+  }); };
+  ask();
+}
+document.addEventListener("click", (e) => { if (e.target.closest("[data-ocr]")) ocrDialog(); });
+
 function condDelete(id) {
   const e = (rec.cond || []).find((x) => x.id === id); if (!e) return;
   modal(`<h2>Delete this condition entry?</h2><p>${esc(e.from)} m from the datum${(e.photos || []).length ? `, with ${(e.photos || []).length} photo(s)` : ""}. It is removed from this record when the record is saved again.</p>
@@ -607,7 +867,7 @@ function addSection() {
 }
 function removeSection(n) {
   if (n !== K.secCount(rec) || n < 2) return;
-  modal(`<h2>Remove section ${n}?</h2><p>${esc(K.secTitle(rec, n))}: its answers${K.sectionHeads(rec).includes(`s${n}`) ? ", its head and calibration" : ""} and ${K.condOf(rec, n).length} condition entr${K.condOf(rec, n).length === 1 ? "y" : "ies"}${n === 2 ? " (and section 1's name and direction, asked with it)" : ""} are removed from this record when it is saved again.</p>
+  modal(`<h2>Remove section ${n}?</h2><p>${esc(K.secTitle(rec, n))}: its answers${K.sectionHeads(rec).includes(`s${n}`) ? ", its head and calibration" : ""}, ${K.condOf(rec, n).length} condition entr${K.condOf(rec, n).length === 1 ? "y" : "ies"} and ${K.photosOf(rec, n).length} photo${K.photosOf(rec, n).length === 1 ? "" : "s"}${n === 2 ? " (and section 1's name and direction, asked with it)" : ""} are removed from this record when it is saved again.</p>
     <div class="row"><button type="button" id="m-cancel">Keep it</button><button type="button" class="p" id="m-go">Remove</button></div>`, (el) => {
     el.querySelector("#m-cancel").addEventListener("click", closeModal);
     el.querySelector("#m-go").addEventListener("click", () => {
@@ -616,6 +876,7 @@ function removeSection(n) {
       for (const o of [rec.auto || {}, rec.changes || {}]) for (const key of Object.keys(o)) if (key.startsWith(`rs${n}_`) || key.startsWith(`hs${n}_`)) delete o[key];
       if (rec.ovr) delete rec.ovr[`airs${n}`];
       for (const e of K.condOf(rec, n)) for (const ph of e.photos || []) photoDel(ph.id);
+      for (const ph of K.photosOf(rec, n)) photoDel(ph.id); rec.photos = (rec.photos || []).filter((x) => x.sec !== n);
       rec.cond = (rec.cond || []).filter((e) => e.sec !== n); rec.nsec = n - 1;
       closeModal(); screens = SCREENS(rec); cur = screens.findIndex((x) => x.id === `cond${n - 1}`); saveDraft(); draw(); scrollTo(0, 0);
     });
@@ -645,6 +906,7 @@ async function recFiles(r, when) {
   const files = [{ name: K.fileName(r, when), text: K.csvOf([r]), type: "text/csv" },
     { name: K.kuzoFileName(r, when), text: JSON.stringify(K.kuzoRecord(r, `${V.version}`, ph), null, 1), type: "application/json" }];
   if (ph) for (const e of r.cond || []) for (const p of e.photos || []) if (ph[p.id]) files.push({ name: K.photoFileName(r, e, p), text: dataBytes(ph[p.id]), type: "image/jpeg" });
+  if (ph) for (const p of r.photos || []) if (ph[p.id]) files.push({ name: K.sitePhotoFileName(r, p), text: dataBytes(ph[p.id]), type: "image/jpeg" });
   return files;
 }
 // R4 (owner 30-Nov-2026): the Kuzo file just written joins the record's chain (file name, saved_at, SHA-256); the next
@@ -665,7 +927,7 @@ function store(r) {
   if (i >= 0) records[i] = kept; else records.unshift(kept);
   return { name: K.fileName(r, now), kname: K.kuzoFileName(r, now), when: now, replaced: i >= 0, ok: keep(STORE, records) };
 }
-function finishMsg(t) { $("#msg").textContent = t; $("#msg").hidden = false; $("#msg").scrollIntoView({ block: "center" }); }
+function finishMsg(t) { document.querySelectorAll(".nextrow").forEach((x) => x.remove()); $("#msg").textContent = t; $("#msg").hidden = false; $("#msg").scrollIntoView({ block: "center" }); }
 function beforeSave(go) {
   const all = probs(), open = K.unresolved(all, rec), notDone = screens.findIndex((_, i) => i !== cur && !stepDone(i));
   if (notDone >= 0 && !open.length) { modal(`<h2 class="t-red">Not finished</h2><p>${esc(screens[notDone].title)} is not complete.</p><div class="row"><button type="button" class="p" data-go-s="${esc(screens[notDone].id)}">Go to it</button></div>`); return; }
@@ -676,16 +938,27 @@ function beforeSave(go) {
     const g = el.querySelector("#m-go"); if (g) g.addEventListener("click", () => { closeModal(); go(); });
   });
 }
-const secWords = (r) => { const pf = K.previousFiles(r).length, ph = (r.cond || []).reduce((t, e) => t + (e.photos || []).length, 0);
-  return `${K.secCount(r) > 1 ? ` The Kuzo file holds all ${K.secCount(r)} sections of this rope.` : ""}${pf ? ` It names the ${pf} file${pf > 1 ? "s" : ""} saved before it (same record) – Kuzo takes the latest.` : ""}${ph ? ` ${ph} photo${ph > 1 ? "s" : ""} given as .jpg too.` : ""}`; };
+const secWords = (r) => { const pf = K.previousFiles(r).length, ph = (r.cond || []).reduce((t, e) => t + (e.photos || []).length, 0) + (r.photos || []).length;
+  return `${K.secCount(r) > 1 ? ` The Kuzo file holds all ${K.secCount(r)} sections of this rope.` : ""}${pf ? ` It names the ${pf} file${pf > 1 ? "s" : ""} saved before it (same record) – open the newest file in Kuzo.` : ""}${ph ? ` ${ph} photo${ph > 1 ? "s" : ""} given as .jpg too.` : ""}`; };
+// after Save / Share: what to do next, as buttons (UI check 1.5)
+function afterSave() {
+  $("#save").textContent = "Save again";
+  const d = document.createElement("div"); d.className = "row nextrow";
+  d.innerHTML = `<button type="button" class="p" data-done="1">Done – back to the records</button>${K.canAddSection(rec) && !rec.mode ? `<button type="button" data-secadd-saved="1">+ Add a section of this rope</button>` : ""}`;
+  $("#msg").after(d);
+}
+document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-done]")) { document.querySelectorAll(".nextrow").forEach((x) => x.remove()); home(); }
+  if (e.target.closest("[data-secadd-saved]")) { document.querySelectorAll(".nextrow").forEach((x) => x.remove()); const r = records.find((x) => x.id === rec.id); if (r) startSection(K.migrate(r)); }
+});
 $("#save").addEventListener("click", () => beforeSave(async () => {
   const s = store(rec), files = await recFiles(rec, s.when); chainAdd(rec, files); files.forEach((f) => download(f.name, f.text, f.type)); saveDraft();
-  finishMsg(`Saved on this phone${s.replaced ? " (the earlier copy was replaced)" : ""}; ${s.name} and ${s.kname} downloaded.${secWords(rec)}${s.ok ? "" : " WARNING: the phone refused to keep a copy – keep the files."}`);
+  finishMsg(`Saved on this phone${s.replaced ? " (the earlier copy was replaced)" : ""}; ${s.name} and ${s.kname} downloaded.${secWords(rec)}${s.ok ? "" : " WARNING: the phone refused to keep a copy – keep the files."}`); afterSave();
 }));
 $("#share").addEventListener("click", () => beforeSave(async () => {
   const s = store(rec), files = await recFiles(rec, s.when); chainAdd(rec, files); saveDraft();
   const how = await shareFiles(files, `Rope record ${s.name}`);
-  finishMsg(`Saved on this phone${s.replaced ? " (the earlier copy was replaced)" : ""}. ${how === "shared" ? "CSV and Kuzo file sent to the share sheet." : how === "cancelled" ? "Sharing cancelled." : "Sharing is not available here – the CSV and the Kuzo file were downloaded instead."}${secWords(rec)}`);
+  finishMsg(`Saved on this phone${s.replaced ? " (the earlier copy was replaced)" : ""}. ${how === "shared" ? "CSV and Kuzo file sent to the share sheet." : how === "cancelled" ? "Sharing cancelled." : "Sharing is not available here – the CSV and the Kuzo file were downloaded instead."}${secWords(rec)}`); afterSave();
 }));
 
 // ---------------- QR for Kuzo (schema "x-qr") ----------------
@@ -721,7 +994,10 @@ document.addEventListener("visibilitychange", async () => { if (qrState && docum
 
 // ---------------- home and About ----------------
 function startRecord(r) {
-  rec = { ...r, date: today(), reasons: {}, ovr: {}, reach: 0, auto: { ...(r.auto || {}) }, changes: {}, nsec: 1, cond: [] };   // 1.9.0: section 1 of the rope
+  const now = `${today()}T${stamp().slice(-5)}`;
+  rec = { ...r, date: today(), insp_at: now, inspDefault: now, reasons: {}, ovr: {}, reach: 0, auto: { ...(r.auto || {}) }, changes: {}, nsec: 1, cond: [], photos: [] };   // 1.9.0: section 1 of the rope
+  // 1.10.0 (UI check): the answers carried from the set-up calculator say so beside their box
+  rec.carried = Object.fromEntries(Object.entries(r).filter(([k, v]) => !["type", "reasons", "ovr", "reach", "auto", "changes"].includes(k) && typeof v === "string" && v.trim() !== ""));
   const eng = load(ENGINEER, "");
   if (eng && !rec.engineer) { rec.engineer = eng; rec.auto.engineer = eng; }
   cur = 0; popped.clear(); $("#msg").hidden = true; $("#calc").hidden = true; $(".banner").textContent = "Site checklist – not a report"; draw(); scrollTo(0, 0);
@@ -739,7 +1015,7 @@ function home() {
   $("#cont").hidden = !(d && d.rec);
   if (d && d.rec) $("#cont").textContent = `Continue: ${d.rec.type === "reference" ? d.rec.ref || "reference rope" : [d.rec.jobno, d.rec.position].filter(Boolean).join(" – ") || "site rope"}${d.rec.mode ? ` – section ${d.rec.mode}` : ""}`;
   $("#list").innerHTML = records.length ? records.map((r, i) => `<li><div><b>${esc(r.type === "reference" ? r.ref : [r.jobno, r.position].filter(Boolean).join(" – "))}</b>
-    <small>${esc(r.type === "reference" ? "Reference rope" : "Site rope")} · ${esc(r.date)} · ${esc(r.engineer)} · ${esc(r.dnom)} mm${K.secCount(r) > 1 ? ` · ${K.secCount(r)} sections` : ""}${(r.cond || []).length ? ` · ${r.cond.length} condition entr${r.cond.length > 1 ? "ies" : "y"}` : ""}</small></div>
+    <small>${esc(r.type === "reference" ? "Reference rope" : "Site rope")} · ${esc(r.date)} · ${esc(r.engineer)} · ${esc(r.dnom)} mm${K.secCount(r) > 1 ? ` · ${K.secCount(r)} sections` : ""}${(r.cond || []).length ? ` · ${r.cond.length} condition entr${r.cond.length > 1 ? "ies" : "y"}` : ""}${(r.photos || []).length ? ` · ${r.photos.length} photo${r.photos.length > 1 ? "s" : ""}` : ""}</small></div>
     <span class="rb"><button type="button" data-edit="${i}">Edit</button>${K.canAddSection(r) ? `<button type="button" data-addsec="${i}">Add section</button>` : ""}<button type="button" data-csv="${i}">Files</button><button type="button" data-share="${i}">Share</button><button type="button" data-qr="${i}">QR for Kuzo</button></span></li>`).join("")
     : "<li class='none'>No records on this phone yet.</li>";
   $("#all").hidden = !records.length;
@@ -753,8 +1029,11 @@ function about() {
     <dl class="about"><dt>Procedure followed</dt><dd>${esc(P.doc)}<br><small>${esc(P.file)}<br>SHA-256 ${esc(P.sha256)}</small></dd>
     <dt>LF threshold</dt><dd>Recorded as entered, not checked by Rope Record; Kuzo checks it (owner's ruling D5, 24-Nov-2026). Rule set: ${esc(K.LF_RULESETS[K.LF_RULESET].name)}</dd>
     <dt>Kuzo link</dt><dd>Save and Share give the CSV and a .kuzo.json file (rope-record-schema-v1); "QR for Kuzo" shows the same record as QR codes.</dd>
+    <dt>Equipment register on this phone</dt><dd>${reg.status === "open" ? `Open – ${esc(regDoc())}. Head model, serial and basic unit are filled in from it.<br><button type="button" class="wide" data-regforget="1">Forget the passcode on this phone</button>`
+      : reg.status === "none" ? "Not in this version – head serial and basic unit are typed from the plates." : `${reg.status === "stale" ? "The company passcode has changed – type the new one." : "Locked – type the company passcode once."}${regBox()}`}</dd>
     ${K.SOURCES.map(([a, b]) => `<dt>${esc(a)}</dt><dd>${esc(b)}</dd>`).join("")}</dl>
-    <p class="note">Records stay on this phone. This is a site checklist, not a report. Files for Kuzo keep the name "Rope Record" (rope-record-schema-v1).</p>`;
+    <p class="note">Records stay on this phone. This is a site checklist, not a report. Files for Kuzo keep the name "Rope Record" (rope-record-schema-v1).</p>
+    <p class="note">© 2026 Acumen Safety – for Acumen MRT engineers. Open-source parts (QR code generator, Tesseract.js text reader): their terms are in the app's vendor/ folder.</p>`;
   scrollTo(0, 0);
 }
 $("#newsite").addEventListener("click", newRecord);
@@ -783,4 +1062,5 @@ addEventListener("appinstalled", () => { $("#install").hidden = true; });
 $("#ver").textContent = `Rope Record Checklist version ${V.version} · ${V.date}`;   // 1.8.0 item 6: no "copy" / "held" wording on screen
 records = load(STORE, []); if (!Array.isArray(records)) records = []; records = records.map(K.migrate);
 home();
+loadRegister().then(() => { if (rec && !$("#form").hidden) draw(); });
 if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
