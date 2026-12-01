@@ -259,3 +259,55 @@ pre.ocrtext { white-space: pre-wrap; font-size: 14px; background: var(--soft); p
 .fw.act { margin: 0 0 14px; }
 .fw.act .wide:first-child { margin-top: 0; }
 .fw.act .wide + .wide { margin-top: 10px; }
+
+/* ---- 1.11.0 ---- */
+/* F11: the "Still needed" box and the Back / Next buttons line up with the content column (main: 720 px less its 16 px sides) */
+.need, .bar .btns { max-width: 688px; margin-left: auto; margin-right: auto; }
+.need { margin-bottom: 6px; }
+/* F6: two ways to give a file - camera, or a stored photo / PDF */
+.filebtns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+.filebtns .photo-in { margin: 0; }
+.photo-in.alt span { border-style: solid; border-color: #8a96ad; color: #1d2b45; background: #f6f8fb; text-align: center; padding: 4px 8px; }
+@media (max-width: 380px) { .filebtns { grid-template-columns: 1fr; } }
+/* A1: the register box under the head pick (C1, calculator) */
+.regbox.small b { font-size: 16px; }
+.regok { border-left-color: var(--ok, #1a7f37); }
+/* A3: scan files, one row per section and pass */
+.sfrow { border: 2px solid var(--line); border-radius: 10px; padding: 8px 12px; margin: 0 0 10px; }
+.sfrow.has { border-color: #9cc3a4; background: #f3faf4; }
+.sfrow.p-amber { border-color: #e0a000; background: var(--warnbg); }
+.sfrow b, .sfrow small { display: block; }
+.sfrow small { font-size: 15px; color: #333; overflow-wrap: anywhere; }
+.sfrow .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.sfrow .photo-in { margin: 0; flex: 1 1 200px; }
+.toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); max-width: min(92vw, 640px); z-index: 60; background: #13294b; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 15px; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+/* F2: a phone held sideways - no step tabs, "Still needed" on one line beside the buttons, so at least two thirds is content */
+@media (orientation: landscape) and (max-height: 520px) {
+  .banner, body:has(#form:not([hidden])) .banner { font-size: 12px; padding-top: max(1px, env(safe-area-inset-top)); padding-bottom: 1px; }
+  body:has(#form:not([hidden])) header { padding: 0 12px; border-bottom-width: 2px; }
+  .bar { border-top-width: 1px; }
+  body:has(#form:not([hidden])) .menu { min-height: 44px; min-width: 48px; }
+  body:has(#form:not([hidden])) .steps { display: none; }
+  body:has(#form:not([hidden])) h2#title { font-size: 19px; margin: 4px 0; }
+  .bar { display: flex; gap: 10px; align-items: center; padding: 4px 12px max(4px, env(safe-area-inset-bottom)); }
+  .bar .need { flex: 1 1 auto; min-width: 0; max-width: none; margin: 0; }
+  .bar .need:empty { display: block; }
+  .need .needgo { min-height: 48px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar .btns { flex: 0 0 46%; max-width: none; margin: 0; }
+  main { padding-bottom: 76px; }
+  .modal .sheet { max-height: 96vh; }
+  img.spimg { max-height: 26vh; width: auto; }
+  /* the document read: its picture beside the values, each value's Accept beside its box (the first Accept on the first view) */
+  img.docimg { float: right; max-width: 32%; max-height: 52vh; margin: 0 0 6px 12px; }
+  .modal .sheet > h2 { font-size: 19px; margin: 0 0 2px; }
+  .modal .sheet > h2 + p.note { font-size: 14px; margin: 0 0 4px; }
+  .ocrrow { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: end; padding: 6px 10px; margin-bottom: 8px; }
+  .ocrrow label.f { margin: 0; }
+  .ocrrow .acc { width: auto; min-width: 128px; }
+  .toast { bottom: 64px; }
+}
+
+/* owner's answer Q10: a PDF with several certificates - values from one page, the others offered */
+.pagepick { border: 2px solid #e0a000; background: var(--warnbg); border-radius: 10px; padding: 8px 12px; margin: 8px 0; clear: both; }
+.pagepick p { margin: 0 0 6px; font-weight: 600; }
+.pagepick button { margin: 0 8px 8px 0; }

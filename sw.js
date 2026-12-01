@@ -3,7 +3,7 @@
 // SW_VERSION: the release version, kept equal to version.js (dev/sw.test.mjs fails if they differ). It is here so that the
 // bytes of sw.js change with every release: iOS Safari updates a service worker only when sw.js itself changes, not when
 // only an imported script (version.js) changes (found 27-Nov-2026). Every release changes the version in BOTH files.
-const SW_VERSION = "1.10.0";
+const SW_VERSION = "1.11.0";
 // SW_BUILD (owner 30-Nov-2026): a phone that kept the 1.9.0 TEST build (cache rope-record-1.9.0) must pick up the release,
 // so the release's sw.js bytes and cache name differ from the TEST build's. "" when a release has no TEST build before it.
 const SW_BUILD = "";
@@ -19,15 +19,19 @@ const OPTIONAL = ["./register.enc.json"];
 // kept across app updates, replaced only when OCR_CACHE changes. The app still installs if it cannot be downloaded.
 const OCR_CACHE = "rr-ocr-7.0.0-core-6.1.2-eng-best-int";
 const OCR_FILES = ["./vendor/ocr/tesseract.min.js", "./vendor/ocr/worker.min.js", "./vendor/ocr/tesseract-core-simd-lstm.wasm.js", "./vendor/ocr/eng.traineddata.gz", "./vendor/ocr/LICENSES.txt"];
+// 1.11.0 the PDF reader (pdf.js, about 2 MB) for job order and certificate PDFs - its OWN cache, as the text reader's
+const PDF_CACHE = "rr-pdf-6.5.438";
+const PDF_FILES = ["./vendor/pdf/pdf.min.mjs", "./vendor/pdf/pdf.worker.min.mjs", "./vendor/pdf/wasm/jbig2.wasm", "./vendor/pdf/wasm/openjpeg.wasm", "./vendor/pdf/LICENSES.txt"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: "reload" })))
     .then(() => Promise.all(OPTIONAL.map((f) => c.add(new Request(f, { cache: "reload" })).catch(() => null)))))
     .then(() => caches.open(OCR_CACHE)).then((o) => Promise.all(OCR_FILES.map((f) => o.match(f).then((hit) => hit || o.add(new Request(f, { cache: "reload" })).catch(() => null)))))
+    .then(() => caches.open(PDF_CACHE)).then((o) => Promise.all(PDF_FILES.map((f) => o.match(f).then((hit) => hit || o.add(new Request(f, { cache: "reload" })).catch(() => null)))))
     .then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", (e) => {
-  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => (k.startsWith("rope-record-") && k !== CACHE) || (k.startsWith("rr-ocr-") && k !== OCR_CACHE)).map((k) => caches.delete(k))))
+  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => (k.startsWith("rope-record-") && k !== CACHE) || (k.startsWith("rr-ocr-") && k !== OCR_CACHE) || (k.startsWith("rr-pdf-") && k !== PDF_CACHE)).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 self.addEventListener("fetch", (e) => {

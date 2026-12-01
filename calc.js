@@ -707,7 +707,7 @@ const HSCREEN = { head: "c1", head_sn: "c1", bu_sn: "c1", liner: "c2", temp: "c2
 // Filled-in fields (1.7.0 rule 1): field -> label and screen, for the "changed by the engineer" line.
 export const FILLED = { engineer: ["Engineer", "job"], construction: ["Construction", "rope"], annexh: ["ISO 4309 Annex H construction", "rope"], ropetype: ["Rope type", "rope"],
   seale: ["Seale outer strands", "rope"], outer: ["Outer strands", "rope"], wires: ["Wires per outer strand", "rope"], core: ["Core", "rope"], isoclass: ["ISO 2408 class", "rope"],
-  head_sn: ["Head serial No.", "c1"], liner: ["Liner set", "c2"], lfwd: ["Added wire diameter (LF)", "c5"], r3_dw: ["Added wire diameter (LMA route 3)", "c4"] };
+  min_overlap: ["Minimum overlap for this rope (m)", "rsec2"], head_sn: ["Head serial No.", "c1"], liner: ["Liner set", "c2"], lfwd: ["Added wire diameter (LF)", "c5"], r3_dw: ["Added wire diameter (LMA route 3)", "c4"] };
 
 export function checks(rec, c = compute(rec)) {
   const out = [];
@@ -718,7 +718,14 @@ export function checks(rec, c = compute(rec)) {
 
   // 1.10.0 (owner 30-Nov-2026): the date and time of the inspection on site cannot be later than now (or the save)
   { const t = inspDate(rec), ref = rec.savedAt ? new Date(rec.savedAt) : new Date();
-    if (t && t.getTime() > ref.getTime() + 10 * 60000) add("amber", "insp-later", "insp_at", "job", `Date and time of inspection on site (${raw("insp_at").replace("T", " ")}) is later than ${rec.savedAt ? "the save" : "now"}.`, "Set the date and time the rope was inspected on site.", INSP_SRC); }
+    if (t && t.getTime() > ref.getTime() + 10 * 60000) add("amber", "insp-later", "insp_at", "job", `Date and time of inspection on site (${raw("insp_at").replace("T", " ")}) is later than ${rec.savedAt ? "the save" : "now"}.`, "Set the date and time the rope was inspected on site.", INSP_SRC);
+    // 1.11.0 F13: long before the save (more than INSP_OLD_DAYS days), and a test date that is not the day on site
+    const days = t ? (ref.getTime() - t.getTime()) / 86400000 : 0;
+    if (t && days > INSP_OLD_DAYS) add("amber", "insp-old", "insp_at", "job", `Date and time of inspection on site (${raw("insp_at").replace("T", " ")}) is ${Math.floor(days)} days before ${rec.savedAt ? "the save" : "now"}.`, `Check the date and time the rope was inspected on site (more than ${INSP_OLD_DAYS} days ago).`, INSP_SRC);
+    // owner's answer Q4: a test date in the future = amber
+    { const p2 = (x) => String(x).padStart(2, "0"), day = `${ref.getFullYear()}-${p2(ref.getMonth() + 1)}-${p2(ref.getDate())}`;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(raw("date")) && raw("date") > day) add("amber", "date-future", "date", "job", `Test date ${raw("date")} is in the future (${rec.savedAt ? "the save" : "today"}: ${day}).`, "Set the day the rope was tested.", INSP_SRC); }
+    if (t && /^\d{4}-\d{2}-\d{2}$/.test(raw("date")) && raw("date") !== raw("insp_at").slice(0, 10)) add("amber", "insp-day", "date", "job", `Test date ${raw("date")} is not the day of the inspection on site (${raw("insp_at").slice(0, 10)}).`, "Check both dates – the test date is normally the day on site.", INSP_SRC); }
   for (const [k, lab] of Object.entries(ZERO_FIELDS)) if (isZero(k)) add("red", "zero-" + k, k, SCREEN_OF[k] || "rope", `${lab}: 0 typed.`, "Leave the box blank if the value is not available – never type 0.", ZSRC);
   // diameter (B2) - 1.8.0 item 4: against d_ref, or the as-made diameter on the certificate; the nominal for information
   // only. Amber advice only - never red, never blocks Save.
@@ -828,11 +835,12 @@ export function checks(rec, c = compute(rec)) {
     if (!ch) continue;
     const base = f.replace(/^h(\d|s\d+)_/, ""), lab = FILLED[base] || [f, "rope"], hi = f.match(/^h(\d|s\d+)_/);
     if (hi && isSecHead(hi[1]) && !sectionHeads(rec).includes(hi[1])) continue;     // a section head no longer used
-    add("amber", "chg-" + f, f, hi ? `h${hi[1]}-${lab[1]}` : lab[1], `${hi ? `${headName(/^\d$/.test(hi[1]) ? +hi[1] : hi[1])}: ` : ""}${lab[0]} filled in as "${ch.from}" was changed to "${ch.to}" (${ch.time}).`, "Filled-in value replaced by the engineer – check it.", "Rope Record Checklist: filled-in values are editable; a change is recorded");
+    add("amber", "chg-" + f, f, hi ? `h${hi[1]}-${lab[1]}` : f === "min_overlap" ? `rsec${Math.max(2, secCount(rec))}` : lab[1], `${hi ? `${headName(/^\d$/.test(hi[1]) ? +hi[1] : hi[1])}: ` : ""}${lab[0]} filled in as "${ch.from}" was changed to "${ch.to}" (${ch.time}).`, "Filled-in value replaced by the engineer – check it.", "Rope Record Checklist: filled-in values are editable; a change is recorded");
   }
   for (const [k, o] of Object.entries(rec.ovr || {})) if (o && String(o.value ?? "").trim() !== "" && !(/^airs\d+$/.test(k) && !sectionHeads(rec).includes(k.slice(3)))) add("amber", "ovr-" + k, null, "results", `${ovrLabel(k)} overridden to ${o.value} (reason: ${o.reason}).`, "Automatic value replaced by the engineer.", "Rope Record: override with a reason, saved with the time");
   // 1.9.0: sections of this rope and condition entries (only in records that have sections - older records unchanged)
   out.push(...sectionChecks(rec));
+  out.push(...scanFileChecks(rec));     // 1.11.0 A3
   return out;
 }
 
@@ -868,7 +876,16 @@ export const passB = (dir) => { for (const p of [DIR_WINCH, DIR_HAND]) { const i
 export const SEC_START = ["at the tape mark", "before the tape mark"];
 export const SEC_START_LABELS = ["At the tape mark (butted to the section before)", "Before the tape mark (overlapping the section before)"];
 export const OVERLAP_ADVISED = "2.0";
+// 1.11.0 A4 (as Kuzo 0.2.17: sections overlap by at least 2 m): a minimum overlap for this rope / job, 2.0 m unless the
+// engineer changes it (e.g. 1.0 or 0.5 m for the rope size, head and site) - the change is recorded with the time. An
+// overlap under it is an amber flag only, never a stop; exactly the minimum passes.
+export const MIN_OVERLAP_DEFAULT = "2.0";
+export const MIN_OVERLAP_LABEL = "Minimum overlap for this rope";
+export const mText = (m) => (m == null ? "–" : Number.isInteger(+m) ? (+m).toFixed(1) : String(+(+m).toFixed(2)));     // 2 -> "2.0", 1.5 -> "1.5"
+export const minOverlap = (rec) => { const m = num(rec && rec.min_overlap); return m != null && m > 0 ? m : num(MIN_OVERLAP_DEFAULT); };
+export const OVERLAP_WHY_FOR = (rec) => `${mText(minOverlap(rec))} m minimum for this rope: each file's end disturbance then falls on rope the other file covers. Type the distance measured.`;
 export const OVERLAP_WHY = "2.0 m advised: each file's end disturbance then falls on rope the other file covers. Type the distance measured.";
+export const OVERLAP_SRC = "Rope Record check: sections overlap by at least the minimum for this rope (as Kuzo 0.2.17)";
 // Corrosion: ISO 4309:2017 Table 6 (p. 22), checked 29-Nov-2026 against the OCR text of the scanned standard (dev/iso4309-ocr/).
 // The severity rating is made in the review, not here. "None seen" and "Not checked" are the engineer's own observation.
 export const CORR = ["none seen", "external – surface oxidation, can be wiped clean", "external – wire surface rough to touch", "external – wire surface heavily pitted, slack wires",
@@ -954,8 +971,9 @@ export const sitePhotoFileName = (rec, p) => {
 };
 export const SITE_PHOTOS_VERSION = 1;
 // values read from a photo that are still as read (a value typed over since is the engineer's own)
-export const photoReadKept = (rec) => Object.entries(rec.fromPhoto || {}).filter(([f, x]) => x && String(rec[f] ?? "") === String(x.value))
+export const photoReadKept = (rec, doc = null) => Object.entries(rec.fromPhoto || {}).filter(([f, x]) => x && String(rec[f] ?? "") === String(x.value) && (doc === "job_order" ? x.doc === "job_order" : x.doc !== "job_order"))
   .map(([f, x]) => ({ field: f, value: String(x.value), photo_id: x.photo || null, line: x.line ?? null, text: String(x.text || ""),
+    ...(x.page ? { page: x.page } : {}), ...(x.from ? { read_from: x.from } : {}),
     ...(x.changed ? { read_value: String(x.read ?? ""), changed_by_engineer: true } : {}) }));
 export function sitePhotosExport(rec, photos) {
   const N = secCount(rec);
@@ -969,7 +987,11 @@ export function sitePhotosExport(rec, photos) {
 // of the certificate, reel label or rope tag (vendor/ocr, offline, nothing leaves the phone) and these rules pick the
 // values. Each value keeps its source line; nothing fills a box until the engineer taps Accept (owner Q-R7: or changes it first). A letter read as a figure
 // (O/0, I/1, S/5), an unlikely figure or a construction not recognised is marked "check" and left unticked.
-export const PHOTO_READ_FIELDS = { dnom: "Nominal diameter d", d_cert: "Measured (actual) diameter on the certificate", construction: "Construction (as on the certificate)", grade: "Rope grade", part_no: "Part No.", reel_no: "Reel No." };
+export const PHOTO_READ_FIELDS = { dnom: "Nominal diameter d", d_cert: "Measured (actual) diameter on the certificate", construction: "Construction (as on the certificate)", grade: "Rope grade",
+  cert_no: "Certificate No.", maker: "Rope maker", cert_len: "Rope length on the certificate", bf: "Breaking force – rope certificate (kN)", part_no: "Part No.", reel_no: "Reel No." };
+// 1.11.0 (review fix 7; review Q6 not ruled yet): the certificate number, maker, length and breaking force (MBL) are read too, each with its line
+const CERT_ORDER = Object.keys(PHOTO_READ_FIELDS);
+export const KN_PER_T = 9.80665;     // 1 tonne-force in kN (standard gravity) - owner's answer Q6
 export const ROPE_GRADES = [1570, 1770, 1960, 2160, 2360, 2450];
 const fixDigits = (t) => { const f = String(t).replace(/[Oo]/g, "0").replace(/[Il|]/g, "1").replace(/S/g, "5").replace(",", "."); return { v: f, fixed: f !== String(t).replace(",", ".") }; };
 export function readCertText(text, rec = {}) {
@@ -1014,8 +1036,149 @@ export function readCertText(text, rec = {}) {
   if (h && /\d/.test(h.m[1])) put("part_no", lead(h.m[1]).replace(/[.\-\/]+$/, ""), h, /product/i.test(h.m[0]) ? "printed as 'Product Number' – check it is the part No." : "");
   h = find(/(?:reel|drum|coil)\s*(?:no|number|#)\.?\s*[:=\-]?\s*([A-Za-z0-9][A-Za-z0-9\/.\-~]*(?:\s+[-~]\s*[0-9][A-Za-z0-9\/.\-]*|\s*~\s*[0-9][A-Za-z0-9\/.\-]*|\s+-?(?=[0-9])[0-9][A-Za-z0-9\/.\-]*(?=\s*$|\s+[-~]))*)/i);
   if (h && /\d/.test(h.m[1])) put("reel_no", lead(h.m[1].replace(/\s+/g, "")).replace(/[.\-\/]+$/, ""), h);
+  // 1.11.0: the certificate number (printed as Cert. No / Certificate Number and the like)
+  // (owner's answer Q10, held certificates: "2022 - 12 - 351" with spaces; "CN D061030302" with a short prefix)
+  h = find(/\bcert(?:ificate)?\.?\s*(?:no|number|#)\.?\s*[:=\-]?\s*((?:[A-Z]{1,3}\s)?[A-Za-z0-9][A-Za-z0-9\/.]*(?:\s?-\s?[A-Za-z0-9\/.]+)*)/i);
+  if (h && /\d/.test(h.m[1])) put("cert_no", lead(h.m[1].replace(/\s?-\s?/g, "-")).replace(/[.\-\/]+$/, ""), h);
+  // maker: "Manufacturer : …", "Maker: …", "Manufactured by …" (not a heading such as "Manufacturer Certificate")
+  h = first([/(?:\bmanufacturer|\bmaker|\bproducer)\s*[:=]\s*(.{2,})$/i], [/\b(?:manufactured|made|produced)\s+by\s*[:=]?\s*(.{2,})$/i], [/\b[Mm]anufacturer\s+(?![Cc]ertificate|'s|s\b|[Pp]art|[Ss]erial|[Nn]ame|[Aa]ddress|[Oo]f\b)([A-Z][A-Za-z].{2,})$/]);
+  if (h) { const mk = cutAt(h.m[1]); if (/[A-Za-z]{2}/.test(mk)) put("maker", mk, h); }
+  // length of the rope (metres) - never a lay length
+  const LEN = "([0-9OoIlS][0-9OoIlS,.]{0,8})";
+  h = find(new RegExp(`(?<!(?:lay|boom|jib|span|lifting|hook)\\s{0,3})\\b(?:rope\\s*|reel\\s*|total\\s*)?length(?:\\s*of\\s*(?:the\\s*)?rope)?\\s*([(\\[]\\s*m\\s*[)\\]]|\\bm\\b)?\\s*[:=\\-]?\\s*${LEN}\\s*(m|mtrs?|mtr|metres?|meters?)?\\b`, "i"));
+  if (h && /[0-9]/.test(h.m[2])) { const d = fixDigits(h.m[2].replace(/(\d),(?=\d{3}\b)/g, "$1")), x = num(d.v);
+    put("cert_len", d.v, h, d.fixed ? "a letter read as a figure – check" : !(x > 0 && x <= 5000) ? "unlikely for one rope – check (a decimal point may have been lost)" : !(h.m[1] || h.m[3]) ? "unit not read – check it is metres" : ""); }
+  // breaking force: the minimum breaking force (MBL / MBF) first; the box takes kN
+  const BLAB = "(minimum\\s*breaking\\s*(?:force|load|strength)|min(?:imum)?\\.?\\s*b(?:reaking)?\\.?\\s*(?:force|load)|\\bm\\.?\\s*b\\.?\\s*[lf]\\b\\.?|\\bmbl\\b|\\bmbf\\b|(?:actual\\s*)?breaking\\s*(?:force|load|strength))";
+  const bAll = findAll(new RegExp(`${BLAB}\\s*([(\\[]?\\s*\\b(kN|tonnes?|tons?|t)\\b\\s*[)\\]]?)?\\s*(?:\\d\\)\\s*)*[:=\\-]?\\s*([0-9OoIlS][0-9OoIlS,.]{0,8})\\s*(kN\\b|tonnes?\\b|tons?\\b|t\\b)?`, "i"));
+  const bHit = bAll.find((x) => /min|mbl|mbf|m\.?\s*b/i.test(x.m[1])) || bAll[0];
+  if (bHit) { const unit = (bHit.m[3] || bHit.m[5] || "").toLowerCase(), d = fixDigits(bHit.m[4].replace(/(\d),(?=\d{3}\b)/g, "$1")), x = num(d.v);
+    // owner's answer Q6 (30-Nov-2026): the unit printed on the certificate - "t" / "tonnes" -> kN x 9.80665 (the factor shown,
+    // the engineer accepts); "ton" / "tons" or anything else -> not converted, the engineer checks
+    if (/^(t|tonnes?)$/.test(unit) && x > 0) { const kn = r1(x * KN_PER_T, 1); put("bf", kn, bHit, `printed ${d.v} ${unit} – converted: ${d.v} × ${KN_PER_T} = ${kn} kN; check, then Accept`); }
+    else if (unit && unit !== "kn") put("bf", "", bHit, `printed in ${unit} (${d.v}) – not converted; type the figure in kN, then Accept`);
+    else put("bf", d.v, bHit, d.fixed ? "a letter read as a figure – check" : !(x > 0 && x < 100000) ? "unlikely – check" : !unit ? "unit not read – check it is kN" : /actual/i.test(bHit.m[1]) ? "the actual breaking force – check which figure the certificate gives" : ""); }
+  return out.sort((a, b) => CERT_ORDER.indexOf(a.field) - CERT_ORDER.indexOf(b.field));
+}
+// ---- 1.11.0 F5: working text off the screens (app.js runs every drawn text through scrubWork) ----------------------
+// "owner's ruling D2", "Owner's answer 30-Nov-2026 (…)", "(owner 27-Nov-2026)", "ruling D5" - kept in the code, the CSV and the
+// Kuzo file, never on a screen.
+export const WORK_RE = /owner'?s?\b|ruling/i;
+const WORK_SEG = /^\s*(?:owner'?s?\b|ruling\b|rulings\b)/i;
+const splitTop = (x) => { const out = []; let d = 0, cur = ""; for (const ch of x) { if (ch === "(") d++; if (ch === ")") d = Math.max(0, d - 1); if (ch === ";" && !d) { out.push(cur); cur = ""; } else cur += ch; } out.push(cur); return out; };
+// one level of text: segments (split at top-level ";") that are working text go; an inline "owner's ruling …" goes
+const workFlat = (x) => splitTop(x).filter((seg) => !WORK_SEG.test(seg))
+  .map((seg) => seg.replace(/(^|[\s,|])(?:owner'?s?\s+(?:ruling|rulings|answer|answers|brief|block|word|rule|rules)\b|ruling\s+[A-Z]?\d+\b)[^;|()]*?(?=[;|)]|\.(?:\s|$)|$)/gi, "$1"))
+  .map((seg) => seg.replace(/\s{2,}/g, " ")).filter((seg) => seg.trim() !== "").join(";").replace(/^\s+/, "");
+// brackets first, innermost out: a bracket left empty goes with the space before it
+function workParse(x) {
+  let out = "", i = 0;
+  while (i < x.length) {
+    if (x[i] !== "(") { out += x[i++]; continue; }
+    let d = 0, j = i; for (; j < x.length; j++) { if (x[j] === "(") d++; if (x[j] === ")" && --d === 0) break; }
+    if (j >= x.length) { out += x.slice(i); break; }
+    const inner = workFlat(workParse(x.slice(i + 1, j))).trim();
+    if (inner) out += "(" + inner + ")"; else out = out.replace(/\s+$/, "");
+    i = j + 1;
+  }
   return out;
 }
+export function scrubWork(t) {
+  if (!WORK_RE.test(t)) return t;
+  return workFlat(workParse(String(t))).replace(/\s+([;,.])/g, "$1").replace(/^[\s;|,]+|[\s;|,]+$/g, "").replace(/\s{2,}/g, " ");
+}
+
+// ---- 1.11.0 A2: reading the JOB ORDER (photo or PDF), offline, on the phone ----------------------------------------
+// The rules were set from held job-order copies (read only, nothing from them kept): two layouts - labels in a row with
+// their values in the row below, column by column ("Client | Site contact" over the two values), and "Label | value" on
+// one line. The text comes as rows of cells with their left edge (0-1 of the page width): from a PDF's own text (pdf.js), or
+// from the words the photo reader found (their boxes), or plain text (cells split at two or more spaces / " | ").
+// Each value keeps its source line; nothing fills a box until the engineer taps Accept (as Read from photo, Q-R7).
+// owner's answer Q4 (30-Nov-2026): the job order's date is SHOWN beside the test date (jo_date); the test date stays today / the day on site
+export const JOB_READ_FIELDS = { jobno: "Job order No.", client: "Client", position: "Crane / rope position", location: "Location", jo_date: "Job order date (shown beside the test date)", engineer: "Engineer (MRT Level II)" };
+const JOB_LABELS = {
+  jobno: ["jo", "joborder", "joborderno", "jobno", "jobnumber", "jobordernumber", "workorder", "workorderno"],
+  client: ["client", "customer", "clientname", "customername"],
+  location: ["sitelocation", "location", "site", "jobsite", "worksite", "projectsite", "sitename"],
+  engineer: ["leadengineer", "leadengineers", "engineer", "inspector", "technician"],
+  date: ["plannedstart", "startdate", "date", "inspectiondate", "jobdate", "dateofinspection", "scheduleddate"],
+  position: ["item", "equipment", "crane", "craneno", "equipmentno", "asset", "assetno", "fleetno", "equipmentid", "unitno"],
+};
+// labels that are not Job boxes but mark a label row (so the row below is read as values)
+const JOB_OTHER_LABELS = ["sitecontact", "salesorder", "assistant", "vehicle", "task", "tasks", "emirate", "status", "qty", "service", "eiac", "#", "clientpo", "until", "accessnotes", "scopeofwork", "equipmentitems", "siteaccess", "crew", "plannedhours", "bookingbasis"];
+const isSpaced = (t) => /^(?:[A-Za-z]{1,2}\s+){2,}[A-Za-z]{1,2}$/.test(String(t || "").trim());     // a letter-spaced heading ("C L I E N T")
+const jnorm = (t) => { let x = String(t || "").trim(); if (/^(?:[A-Za-z]{1,2}\s+){2,}[A-Za-z]{1,2}$/.test(x)) x = x.replace(/\s+/g, ""); return x.toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9#]+/g, ""); };
+const jobFieldOf = (t) => { const n = jnorm(t); for (const [f, ls] of Object.entries(JOB_LABELS)) if (ls.includes(n)) return f; return null; };
+const isJobLabel = (t) => !!jobFieldOf(t) || JOB_OTHER_LABELS.includes(jnorm(t));
+const isBlankVal = (t) => /^[\s\-–—.]*$|^none$|^n\/?a$/i.test(String(t || "").trim());
+const rowText = (r) => r.cells.map((c) => c.t).join("  ");
+// plain text -> rows (cells split at two or more spaces, a tab or " | "; the left edge from the character position)
+export function rowsFromText(text) {
+  const lines = String(text || "").split(/\r?\n/), W = Math.max(1, ...lines.map((l) => l.length));
+  return lines.map((l) => { const cells = []; const re = /[^\s|](?:[^|\t]*?[^\s|])?(?=\s{2,}|\s*\|\s*|\t|$)/g; let m;
+    while ((m = re.exec(l))) cells.push({ x: m.index / W, t: m[0].trim() }); return { cells }; }).filter((r) => r.cells.length);
+}
+// words with boxes (the photo reader's words, or a PDF's text items) -> rows of cells; W = page width in the same units
+export function rowsFromBoxes(words, W) {
+  const ws = (words || []).filter((w) => String(w.t || "").trim()).map((w) => ({ ...w, cy: (w.y0 + w.y1) / 2, h: Math.max(1, w.y1 - w.y0) })).sort((a, b) => a.cy - b.cy);
+  const hs = ws.map((w) => w.h).sort((a, b) => a - b), hm = hs.length ? hs[Math.floor(hs.length / 2)] : 10, rows = [];
+  for (const w of ws) { const r = rows.find((x) => Math.abs(x.cy - w.cy) < 0.55 * hm); if (r) { r.ws.push(w); r.cy = (r.cy * (r.ws.length - 1) + w.cy) / r.ws.length; } else rows.push({ cy: w.cy, ws: [w] }); }
+  return rows.sort((a, b) => a.cy - b.cy).map((r) => { const s = r.ws.sort((a, b) => a.x0 - b.x0), cells = [];
+    for (const w of s) { const c = cells[cells.length - 1]; if (c && w.x0 - c.x1 < 1.1 * hm) { c.t += " " + w.t; c.x1 = w.x1; } else cells.push({ x0: w.x0, x1: w.x1, t: w.t }); }
+    return { cells: cells.map((c) => ({ x: c.x0 / W, t: c.t.trim() })) }; });
+}
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+// a printed date -> YYYY-MM-DD; year missing -> the issue year printed on the job order (or none)
+export function jobDate(v, year) {
+  const t = String(v || "").trim(), p2 = (n) => String(n).padStart(2, "0"), ok = (y, m, d) => (m >= 1 && m <= 12 && d >= 1 && d <= 31 ? `${y}-${p2(m)}-${p2(d)}` : null);
+  let m = t.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/); if (m) return { iso: ok(+m[1], +m[2], +m[3]) };
+  m = t.match(/\b(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4})\b/); if (m) return { iso: ok(+m[3], +m[2], +m[1]) };
+  m = t.match(/\b(\d{1,2})[\s\-]+([A-Za-z]{3})[a-z]*[\s,\-]+(\d{4})\b/); if (m && MONTHS.includes(m[2].toLowerCase())) return { iso: ok(+m[3], MONTHS.indexOf(m[2].toLowerCase()) + 1, +m[1]) };
+  m = t.match(/\b(\d{1,2})[\s\-]+([A-Za-z]{3})[a-z]*\b/); if (m && MONTHS.includes(m[2].toLowerCase())) return year ? { iso: ok(year, MONTHS.indexOf(m[2].toLowerCase()) + 1, +m[1]), noYear: true } : { iso: null };
+  return { iso: null };
+}
+// rows -> values found: [{ field, label, value, line, text, warn, replaces }] in the Job screen's order
+export function readJobRows(rows, rec = {}) {
+  const R = (rows || []).filter((r) => r && r.cells && r.cells.length), out = [], seen = new Set();
+  const put = (field, value, i, warn = "") => { if (seen.has(field) || value == null || String(value).trim() === "") return; seen.add(field);
+    const now = String(rec[field] ?? "").trim(), v = String(value).trim();
+    out.push({ field, label: JOB_READ_FIELDS[field], value: v, line: i + 1, text: rowText(R[i]), warn, replaces: now !== "" && now !== v ? now : null }); };
+  const all = R.map(rowText).join("\n"), iss = all.match(/issued\s*(?:on\s*)?(\d{1,2})[\-\/.](\d{1,2})[\-\/.](\d{4})/i), year = iss ? +iss[3] : null;
+  const take = (field, v, i) => {
+    if (isBlankVal(v)) return;
+    if (field === "jobno") { const m = String(v).match(/\d{4}-\d{3}(?:-\d{3})?|[A-Za-z0-9][A-Za-z0-9\-\/]{2,}/); if (m && /\d/.test(m[0])) put("jobno", m[0], i); return; }
+    if (field === "date") { const d = jobDate(v, year); if (d.iso) put("jo_date", d.iso, i, `the job order's ${/planned|start|sched/i.test(jnorm(rowText(R[i - 1] || R[i]))) || /planned|start/i.test(rowText(R[i])) ? "planned start" : "date"} – shown beside the test date, which stays the day on site${d.noYear ? " (year from the issue date)" : ""}`); return; }
+    if (field === "engineer") { put("engineer", v, i, /,|&|\band\b/.test(v) ? "more than one name – keep the engineer who recorded" : "the lead engineer on the job order – check it"); return; }
+    if (field === "position") { if (/^(ndt|mrt|emag|mrt\s*\/\s*emag|ndt\s*\/\s*mrt|inspection)$/i.test(String(v).trim()) || /^\d+$/.test(String(v).trim())) return; put("position", v, i, "the job order's item – check it names the crane / rope position"); return; }
+    put(field, String(v).split(/\s+·\s+/)[0], i);
+  };
+  // the job order number printed as "JO 2699-001-001" (title or footer; a TEST number), or "JO" over the number
+  for (let i = 0; i < R.length && !seen.has("jobno"); i++) { const t = rowText(R[i]), m = t.match(/\bJ\.?\s?O\.?\s*[-:#]?\s*(\d{4}-\d{3}(?:-\d{3})?)\b/);
+    if (m) put("jobno", m[1], i); else if (/^JO$/i.test(t.trim()) && R[i + 1]) { const n = rowText(R[i + 1]).match(/^\s*(\d{4}-\d{3}(?:-\d{3})?)\b/); if (n) put("jobno", n[1], i + 1); } }
+  if (!seen.has("jobno") && /job\s*order/i.test(all)) for (let i = 0; i < Math.min(6, R.length); i++) { const m = rowText(R[i]).match(/^\s*(\d{4}-\d{3}(?:-\d{3})?)\s*$/); if (m) { put("jobno", m[1], i, "printed at the top of the job order – check it"); break; } }
+  for (let i = 0; i < R.length; i++) {
+    const cs = R[i].cells, labs = cs.filter((c) => isJobLabel(c.t));
+    // a row of labels: the values are in the row below, column by column
+    if (cs.length >= 2 && (labs.length === cs.length || (labs.length >= 2 && labs.length >= Math.ceil(cs.length / 2))) && R[i + 1] && R[i + 1].cells.filter((c) => isJobLabel(c.t)).length < R[i + 1].cells.length) {
+      for (const c of cs) { const f = jobFieldOf(c.t); if (!f) continue;
+        const below = R[i + 1].cells.filter((x) => !isJobLabel(x.t)).map((x) => ({ x, d: Math.abs(x.x - c.x) })).sort((a, b) => a.d - b.d)[0];
+        if (below && below.d < 0.12) take(f, below.x.t, i + 1); }
+      continue;
+    }
+    // "Label | value" on one line, or "Label: value" in one cell
+    const f0 = jobFieldOf(cs[0].t);
+    if (f0 && !isSpaced(cs[0].t) && cs.length >= 2 && !isJobLabel(cs[1].t) && !isSpaced(cs[1].t)) { take(f0, cs.slice(1).map((c) => c.t).join(" "), i); continue; }
+    const m = cs[0].t.match(/^([A-Za-z][A-Za-z .\/#]{1,30}?)\s*[:=]\s*(.+)$/); if (m && jobFieldOf(m[1])) take(jobFieldOf(m[1]), m[2], i);
+    // a label alone, its value in the row below at the same left edge
+    if (f0 && !isSpaced(cs[0].t) && cs.length === 1 && R[i + 1] && !isJobLabel(R[i + 1].cells[0].t) && Math.abs(R[i + 1].cells[0].x - cs[0].x) < 0.12) take(f0, R[i + 1].cells[0].t, i + 1);
+  }
+  const order = Object.keys(JOB_READ_FIELDS);
+  return out.sort((a, b) => order.indexOf(a.field) - order.indexOf(b.field));
+}
+// what the engineer sees beside a box filled from a document: the photo reader keeps its 1.10.0 wording
+export const fromDocText = (x) => x && x.doc === "job_order" ? `read from the job order${x.page ? ` (page ${x.page})` : ""}, line ${x.line}: '${x.text}'${x.changed || x.changed_by_engineer ? ` – read as ${x.read ?? x.read_value}, changed by the engineer` : ""}`
+  : x && x.page ? `read from the certificate (PDF page ${x.page}), line ${x.line}: '${x.text}'${x.changed || x.changed_by_engineer ? ` – read as ${x.read ?? x.read_value}, changed by the engineer` : ""}` : fromPhotoText(x);
+
 // Before reading (1.10.0, held certificates Q-R3): grey, contrast stretched, and the long ruled lines of tables and forms
 // taken out - the reader skips text boxed in by lines. rgba: the canvas pixels (changed in place), w × h.
 export function ocrClean(px, w, h) {
@@ -1044,7 +1207,10 @@ export const fromPhotoText = (x) => `read from photo, line ${x.line}: '${x.text}
 // Date and time of the inspection on site (owner 30-Nov-2026, from Q8): phones are sometimes not allowed on site, so the
 // record may be filled in later at the office. Set by the engineer (filled in with the time the record was started,
 // changeable); carried in the CSV and the Kuzo file. The save time (saved_at) stays as it is.
-export const INSP_SRC = "Owner's answer 30-Nov-2026 (record may be filled in at the office)";
+// 1.11.0 F13: no owner's wording on the screen - the source line is the app's own check
+export const INSP_SRC = "Rope Record check: the date and time on site are entered by the engineer (the record may be filled in at the office)";
+// 1.11.0 F13 (review Q10 not ruled yet): amber when the time on site is more than this many days before the save (a setting)
+export const INSP_OLD_DAYS = 7;
 export const INSP_LABEL = "Date and time of inspection on site";
 export const inspDate = (rec) => { const v = String(rec.insp_at ?? "").trim(); if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)) return null; const d = new Date(v); return isNaN(d) ? null : d; };
 export const inspIso = (rec) => { const d = inspDate(rec); return d ? localIso(d) : null; };
@@ -1056,9 +1222,44 @@ export const scanKey = (n, L) => secKey(n, "scan_" + String(L).toLowerCase());
 export const scanCount = (rec, n) => {
   let c = Math.max(2, Math.min(SCAN_PASSES.length, parseInt(rec[secKey(n, "scans")], 10) || 2));
   for (let i = c; i < SCAN_PASSES.length; i++) if (String(rec[scanKey(n, SCAN_PASSES[i])] ?? "").trim() !== "") c = i + 1;     // never hide a typed pass
+  for (const f of Array.isArray(rec.scanFiles) ? rec.scanFiles : []) if (f && f.sec === n) { const i = SCAN_PASSES.indexOf(f.pass); if (i + 1 > c) c = i + 1; }     // 1.11.0: nor a pass with a scan file
   return c;
 };
 export const scanNumbers = (rec, n) => Array.from({ length: scanCount(rec, n) }, (_, i) => ({ pass: SCAN_PASSES[i], scan_number: KZ_TXT(rec[scanKey(n, SCAN_PASSES[i])]) }));
+
+// 1.11.0 A3: SCAN FILES at the end of the record - one row per section and per pass (section 1 pass A, pass B, then C, D …
+// as passes are added). The engineer attaches each SLB file to its row (from Files, e.g. straight off the basic unit). The
+// file is kept on the phone (IndexedDB, as the photos); the record keeps rec.scanFiles = [{ id, sec, pass, name, bytes,
+// sha256, time }]. Save / Share give each file beside the .kuzo.json and the CSV, and the .kuzo.json lists them (new keys
+// only - schema v1 unchanged). The same file on two rows, or attached twice = a warning (never a stop).
+export const SCAN_FILES_VERSION = 1;
+export const SCAN_FILES_SRC = "Rope Record check: one scan file per section and pass";
+export const scanFilesOf = (rec) => (Array.isArray(rec && rec.scanFiles) ? rec.scanFiles : []).filter((f) => f && f.sec >= 1 && /^[A-Z]$/.test(String(f.pass || "")));
+export const scanFileRows = (rec) => Array.from({ length: secCount(rec) }, (_, k) => SCAN_PASSES.slice(0, scanCount(rec, k + 1)).split("").map((pass) => ({ sec: k + 1, pass }))).flat();
+export const scanFileAt = (rec, sec, pass) => scanFilesOf(rec).find((f) => f.sec === sec && f.pass === pass) || null;
+// owner's answer Q8 (30-Nov-2026): each file keeps the basic unit's own name; its section and pass are held in the record and
+// the Kuzo file. Only if two attached files have the same name does the later one get " (S<n> pass <X>)" before its ending.
+export function scanFileNames(rec) {
+  const out = new Map(), seen = new Set();
+  for (const f of scanFilesOf(rec).filter((x) => x.sec <= secCount(rec)).slice().sort((a, b) => a.sec - b.sec || a.pass.localeCompare(b.pass))) {
+    let n = String(f.name || "scan").trim() || "scan";
+    if (seen.has(n.toLowerCase())) { const m = n.match(/^(.*?)(\.[^.]*)?$/); n = `${m[1]} (S${f.sec} pass ${f.pass})${m[2] || ""}`; }
+    seen.add(n.toLowerCase()); out.set(f.id, n);
+  }
+  return out;
+}
+export const scanFileName = (rec, f) => scanFileNames(rec).get(f.id) || String(f.name || "scan");
+export const fileSize = (b) => (b == null ? "–" : b >= 1048576 ? `${r1(b / 1048576, 1)} MB` : b >= 1024 ? `${Math.round(b / 1024)} kB` : `${b} bytes`);
+export function scanFileChecks(rec) {
+  const out = [], by = new Map(), N = secCount(rec);
+  for (const f of scanFilesOf(rec)) { if (f.sec > N) continue; const k = f.sha256 || `${f.name}|${f.bytes}`; (by.get(k) || by.set(k, []).get(k)).push(f); }
+  for (const [k, fs] of by) if (fs.length > 1) out.push({ level: "amber", id: `scanfile-dup-${String(k).slice(0, 12)}`, field: null, screen: "scanfiles",
+    text: `The same file (${fs[0].name}, ${fileSize(fs[0].bytes)}) is attached to ${fs.map((f) => `section ${f.sec} pass ${f.pass}`).join(" and ")}.`,
+    want: "Each pass has its own scan file – check which file belongs to which row.", src: SCAN_FILES_SRC });
+  return out;
+}
+export const scanFilesExport = (rec) => scanFilesOf(rec).filter((f) => f.sec <= secCount(rec)).slice().sort((a, b) => a.sec - b.sec || a.pass.localeCompare(b.pass))
+  .map((f) => ({ section: f.sec, pass: f.pass, file_name: scanFileName(rec, f), original_file_name: String(f.name || ""), bytes: f.bytes ?? null, sha256: String(f.sha256 || ""), attached_at: f.time || null }));
 
 // Equipment register AIC-0608-E (owner's ruling Q1, 30-Nov-2026): the full register is served ENCRYPTED (register.enc.json,
 // AES-GCM; key from the company passcode with PBKDF2) - the public site serves only scrambled data. The phone keeps the
@@ -1132,7 +1333,15 @@ export function sectionChecks(rec) {
     if (v(n, "start") === SEC_START[1]) {
       const raw = String(v(n, "overlap") ?? "").trim(), m = num(v(n, "overlap"));
       if (raw !== "" && !(m > 0)) add("red", `sec-overlap-${n}`, secKey(n, "overlap"), scr, `${T}: started ${raw} m before the tape mark.`, "A distance above 0 m, no minus sign; a section that started at the mark is 'At the tape mark'.");
+      // 1.11.0 A4: under the minimum overlap = amber only (exactly the minimum passes)
+      else if (m > 0 && m < minOverlap(rec) - 1e-9) add("amber", `sec-overlap-short-${n}`, secKey(n, "overlap"), scr, `${T}: overlap ${raw} m before the tape mark is less than the minimum ${mText(minOverlap(rec))} m for this rope.`, "Check it on site – the end disturbance may fall on rope the other file does not cover. Saved as it is; never a stop.", OVERLAP_SRC);
     }
+    // owner's answer Q1 (30-Nov-2026): a section started AT the tape mark (butted) has no overlap - amber, as Kuzo 0.2.17
+    if (v(n, "start") === SEC_START[0]) add("amber", `sec-butted-${n}`, secKey(n, "start"), scr, `${T}: started at the tape mark – no overlap with the section before.`, `The minimum overlap for this rope is ${mText(minOverlap(rec))} m – check it on site. Saved as it is; never a stop.`, OVERLAP_SRC);
+    // 1.11.0 A4: "Head refitted the same way round" not answered = a warning; the engineer confirms it
+    { const same = secHeadSame(rec, n), shown = !same || v(n, "refit") === "yes";
+      if (shown && v(n, "orient") !== "yes" && v(n, "orient") !== "no") add("amber", `sec-orient-${n}`, secKey(n, "orient"), scr, `${T}: ${same ? "head refitted the same way round" : "head fitted the same way round as section 1's head"} – not answered.`, "Confirm it on site: Yes or No. The files are laid out from it.", OVERLAP_SRC);
+      else if (shown && v(n, "orient") === "no") add("amber", `sec-orient-no-${n}`, secKey(n, "orient"), scr, `${T}: head NOT the same way round as section 1.`, "Kuzo lays the files out from this entry – check it is right.", OVERLAP_SRC); }
     const dn = v(n, "dir"), dp = v(n - 1, "dir");     // R8: section 1 has its direction once a second section is added
     if (dn && dp && dn !== dp && [DIR_WINCH, DIR_HAND].some((pr) => pr.includes(dn) && pr.includes(dp))) add("amber", `sec-dir-${n}`, secKey(n, "dir"), scr, `${T}: pass A ran ${dn}; section ${n - 1} pass A ran ${dp}.`, "Check the direction on site: the files are laid out from this entry.");
     if (secHeadSame(rec, n) && v(n, "cal") === "yes") {
@@ -1173,7 +1382,10 @@ export function otherEntries(rec) {
 const YN_OR_NULL = (x) => (x === "yes" || x === "no" ? x : null);
 export function recordingExport(rec) {
   const site = rec.type !== "reference";
-  return { datum: site && DATUMS.includes(rec.rec_datum) ? rec.rec_datum : null, datum_other: site && rec.rec_datum === OTHER ? KZ_TXT(rec.rec_datum_o) : null, zero_rule: ZERO_RULE };
+  const ch = (rec.changes || {}).min_overlap;
+  return { datum: site && DATUMS.includes(rec.rec_datum) ? rec.rec_datum : null, datum_other: site && rec.rec_datum === OTHER ? KZ_TXT(rec.rec_datum_o) : null, zero_rule: ZERO_RULE,
+    // 1.11.0 A4: the minimum overlap for this rope (only once a section is added) and the engineer's change, with the time
+    ...(secCount(rec) > 1 && String(rec.min_overlap ?? "").trim() !== "" ? { minimum_overlap_m: minOverlap(rec), minimum_overlap_changed: ch ? { from_m: num(ch.from), to_m: num(ch.to), at: ch.time } : null } : {}) };
 }
 // R10 (owner 30-Nov-2026): each photo has a file name - the same name in the Kuzo file, the CSV and the .jpg given with
 // Save / Share: <job>_<position>_S<section>_<from>m_<photo id>.jpg (stable across saves; the photo id keeps it unique).
@@ -1299,7 +1511,8 @@ const SEC_COLS = ["name", "name_other", "how_recorded", "how_recorded_other", "p
 // 1.10.0 RR-b / Q-R6: then s<n>_scan_number_pass_a, _b, … up to the most passes any section in the file has (at least two)
 const scanCols = (nscan) => SCAN_PASSES.slice(0, nscan).split("").map((L) => `scan_number_pass_${L.toLowerCase()}`);
 const PHOTO_COLS = ["photo_id", "section", "kind", "position_m", "on_rope", "note", "file", "taken_at"];     // 1.10.0 site photos
-export const CSV_110_END = ["rope_part_no", "rope_reel_no", "read_from_photo", "inspected_on_site_at"];     // 1.10.0, last
+export const CSV_110_END = ["rope_part_no", "rope_reel_no", "read_from_photo", "inspected_on_site_at"];     // 1.10.0
+export const CSV_111_END = ["rope_certificate_no", "rope_certificate_length_m", "job_order_date", "read_from_job_order", "minimum_overlap_m", "minimum_overlap_changed", "scan_files_count", "scan_files"];     // 1.11.0, last
 const COND_COLS = ["section", "position_from_m", "position_to_m", "corrosion", "corrosion_other", "broken_wires_visible", "diameter_1_mm", "diameter_2_mm",
   "diameter_mean_mm", "diameter_change", "photo_files", "photo_captions", "entered_at", "entry_id"];
 export const CSV_NEW_FIXED = ["rope_sections_version", "recording_datum", "recording_datum_other", "recording_zero_rule", "sections_count", "condition_entries_count",
@@ -1318,7 +1531,7 @@ export function csvNewHead({ nsec, ncond, nph = 0, nscan = 2, on }) {
   for (let n = 1; n <= nsec; n++) { h.push(...[...SEC_COLS, ...scanCols(nscan)].map((k) => `s${n}_${k}`)); if (n > 1) h.push(...HEAD_FIELDS.map((k) => `s${n}_head_${k}`)); }
   for (let j = 1; j <= ncond; j++) h.push(...COND_COLS.map((k) => `c${j}_${k}`));
   if (nph) { h.push("site_photos_count"); for (let j = 1; j <= nph; j++) h.push(...PHOTO_COLS.map((k) => `p${j}_${k}`)); }
-  h.push(...CSV_110_END);
+  h.push(...CSV_110_END, ...CSV_111_END);
   return h;
 }
 export function csvNewLine(rec, shape) {
@@ -1352,7 +1565,11 @@ export function csvNewLine(rec, shape) {
     for (let j = 1; j <= shape.nph; j++) { const x = sp[j - 1];
       out.push(...(x ? [x.id, x.section, x.kind, x.position_m ?? "", x.on_rope ? "yes" : "no", x.note ?? "", x.file_name, x.taken_at ?? ""] : PHOTO_COLS.map(() => ""))); }
   }
-  out.push(String(rec.part_no ?? "").trim(), String(rec.reel_no ?? "").trim(), photoReadKept(rec).map((x) => `${x.field} = ${x.value} (${fromPhotoText(x)})`).join(" | "), inspIso(rec) ?? "");
+  out.push(String(rec.part_no ?? "").trim(), String(rec.reel_no ?? "").trim(), photoReadKept(rec).map((x) => `${x.field} = ${x.value} (${fromDocText(x)})`).join(" | "), inspIso(rec) ?? "");
+  // 1.11.0
+  const mo = (rec.changes || {}).min_overlap, sf = scanFilesExport(rec);
+  out.push(String(rec.cert_no ?? "").trim(), num(rec.cert_len) ?? "", String(rec.jo_date ?? "").trim(), photoReadKept(rec, "job_order").map((x) => `${x.field} = ${x.value} (${fromDocText({ ...x, doc: "job_order" })})`).join(" | "),
+    N > 1 && String(rec.min_overlap ?? "").trim() !== "" ? minOverlap(rec) : "", mo ? `${mo.from} -> ${mo.to} (${mo.time})` : "", N ? sf.length : "", sf.map((f) => `S${f.section} pass ${f.pass}: ${f.file_name} (${f.bytes} bytes, SHA-256 ${f.sha256})`).join(" | "));
   return out;
 }
 export const csvHeadFor = (list) => [...CSV_HEAD, ...csvNewHead(csvShape(list))];
@@ -1441,7 +1658,10 @@ return {
   app: { name: "Rope Record", version: String(appVersion || rec.appVersion || "") },
   job: { type: isRef ? "reference" : "site", reference_rope: isRef ? KZ_TXT(rec.ref) : null, job_order: isRef ? KZ_TXT(rec.jobno) : KZ_TXT(rec.jobno),
     client: KZ_TXT(rec.client), position: KZ_TXT(rec.position), location: KZ_TXT(rec.location), date: String(rec.date || ""), engineer: String(rec.engineer || "").trim(),
-    rope_length_m: KZ_NUM(rec.length), ...(inspIso(rec) ? { inspected_on_site_at: inspIso(rec) } : {}) },
+    rope_length_m: KZ_NUM(rec.length), ...(inspIso(rec) ? { inspected_on_site_at: inspIso(rec) } : {}),
+    // 1.11.0 A2: values read from the job order (photo or PDF), each with its source line (only when any is kept)
+    ...(photoReadKept(rec, "job_order").length ? { read_from_job_order: photoReadKept(rec, "job_order") } : {}),
+    ...(/^\d{4}-\d{2}-\d{2}$/.test(String(rec.jo_date || "")) ? { job_order_date: rec.jo_date } : {}) },
   rope: {
     nominal_diameter_mm: num(rec.dnom), measured_diameter_mm: pair,
     measured_diameter_mean_mm: pair.length === 2 ? Math.round((da + db) / 2 * 1000) / 1000 : pair.length === 1 ? pair[0] : null,
@@ -1464,6 +1684,8 @@ return {
     ...(KZ_TXT(rec.maker) ? { maker: KZ_TXT(rec.maker) } : {}),
     // 1.10.0: part / reel No. (only when entered) and the values read from a photo with their source line
     ...(KZ_TXT(rec.part_no) ? { part_no: KZ_TXT(rec.part_no) } : {}), ...(KZ_TXT(rec.reel_no) ? { reel_no: KZ_TXT(rec.reel_no) } : {}),
+    // 1.11.0: the certificate number and the rope length on the certificate (only when entered)
+    ...(KZ_TXT(rec.cert_no) ? { certificate_no: KZ_TXT(rec.cert_no) } : {}), ...(KZ_NUM(rec.cert_len) != null ? { certificate_length_m: KZ_NUM(rec.cert_len) } : {}),
     ...(photoReadKept(rec).length ? { read_from_photo: photoReadKept(rec) } : {}),
     ...(c.bfFig.figs.length ? { breaking_force_figures: c.bfFig.figs.map((f) => ({ source: f.source, kN: f.kN, estimated: f.estimated, label: f.label, ...(f.ref ? { reference: f.ref } : {}), ...(f.working ? { working: f.working } : {}) })),
       breaking_force_kn: c.bfFig.used ? c.bfFig.used.kN : null, breaking_force_source: c.bfFig.used ? c.bfFig.used.source : null,
@@ -1483,6 +1705,8 @@ return {
   ...(secCount(rec) || previousFiles(rec).length ? { previous_files: previousFiles(rec) } : {}),
   // 1.10.0: site photos with their position along the rope and a note (only when the record has any)
   ...(secCount(rec) && sitePhotosExport(rec, null).length ? { site_photos_version: SITE_PHOTOS_VERSION, site_photos: sitePhotosExport(rec, photos) } : {}),
+  // 1.11.0 A3: the scan files given with this file - which file is which section and pass (Kuzo's matching by SHA-256 is later)
+  ...(scanFilesExport(rec).length ? { scan_files_version: SCAN_FILES_VERSION, scan_files: scanFilesExport(rec) } : {}),
 };
 }
 export const kuzoFileName = (rec, when) => fileName(rec, when).replace(/\.csv$/, ".kuzo.json");
@@ -1608,6 +1832,8 @@ export function autoValues(rec) {
       if (types.length === 1) put("ropetype", ROPE_TYPES[types[0] === 3 ? 0 : 1], `ISO 2408 class ${pc.cls}`);
     }
   }
+  // 1.11.0 A4: the minimum overlap, filled in once the rope has an added section; a change is recorded with the time
+  if (secCount(rec) > 1) put("min_overlap", MIN_OVERLAP_DEFAULT, "the minimum overlap for every rope, 2.0 m – change it for the rope size, head and site");
   const c = compute(rec);
   // 1.10.0: the equipment register (only once opened on this phone) fills head model, serial and basic unit
   for (const i of [1, ...(rec.h2on === "yes" ? [2] : []), ...sectionHeads(rec)]) regFill(rec, c, `h${i}_`, put);

@@ -55,6 +55,7 @@ function inputs(r) {
   <datalist id="makerList">${K.makerNames().map((m) => `<option value="${esc(m)}">`).join("")}</datalist>
   ${makerCard(r)}
   ${sel("head", "Magnetic head", K.CALC_HEADS)}
+  ${inp.head && self.RR_REGBOX ? self.RR_REGBOX("calc") : ""}
   ${radio("asrc", "Metallic area A from", K.calcASources(inp.madeto))}${K.isoAllowed(inp.madeto) ? "" : `<p class="cnote">"Calculated" (ISO 2408) is not offered: the rope is made to ${esc(inp.madeto)}. With no certificate, maker's or written area, A is not known and broken wires are judged on (b) – ${esc(K.RULING_D1)}.</p>`}
   ${inp.asrc && inp.asrc !== "calculated" ? num("a", `Metallic area A from the ${inp.asrc}`, "mm²") : ""}
   ${radio("wsrc", "Outer wire diameter δmax from (documented)", K.CALC_W_SOURCES)}
@@ -225,6 +226,8 @@ function showRecords() {
 $("#toForm").addEventListener("click", showRecords);
 $("#menu").addEventListener("click", () => { $("#calc").hidden = true; $(".banner").textContent = "Site checklist – not a report"; });
 document.addEventListener("rr:calc", showCalc);
+// 1.11.0 A1: the register box under the head pick follows the register's state (unlocked here, in About or on C1)
+document.addEventListener("rr:reg", () => { if (!$("#calc").hidden && inp.head) draw(); });
 const back = document.createElement("button");
 back.type = "button"; back.className = "wide p"; back.textContent = "Set-up calculator"; back.id = "toCalc";
 back.addEventListener("click", showCalc);

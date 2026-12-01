@@ -46,27 +46,51 @@ async function loadRegister() {
   try { K.setRegister(await R.openRegister(reg.file, kept.key)); reg.status = "open"; } catch { reg.status = "stale"; K.setRegister(null); }
 }
 const regDoc = () => (K.registerData() || {}).document || "AIC-0608-E";
-function regBox() {
-  if (reg.status === "open") return `<div class="calc"><b>Register open on this phone</b><small>Check what it fills against the plates.</small></div>`;
-  if (reg.status !== "locked" && reg.status !== "stale") return "";
-  return `<div class="calc regbox"><b>${reg.status === "stale" ? "Equipment register – the company passcode has changed" : "Equipment register – locked on this phone"}</b>
-    <small>Type the company passcode once on this phone. The head model, serial and basic unit then fill themselves on every record, also with no signal. Or type them from the plates as before.</small>
-    <label class="f"><span class="lab">Company passcode</span><span class="in"><input id="regpass" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"${reg.file && reg.file.keypad === "digits" ? ' inputmode="numeric" pattern="[0-9]*"' : ""}></span></label>
-    <button type="button" class="p wide" data-regunlock="1">Unlock the register</button><p class="note" id="regmsg" role="status"></p></div>`;
+// 1.11.0 A1 (owner's ruling, review Q1): the passcode is asked ONCE at the first opening on a phone (with "Skip – I'll type
+// from the plates"); while still locked, again at the head pick (C1 and the calculator): "unlock to fill the serial". On C1
+// the box sits BELOW the head model and serial, so the serial is on the first view. About keeps its line. Each box finds
+// its own passcode input (the same box can be in About, the calculator and C1 at once).
+const regLocked = () => reg.status === "locked" || reg.status === "stale";
+const keypad = () => (reg.file && reg.file.keypad === "digits" ? ' inputmode="numeric" pattern="[0-9]*"' : "");
+function regBox(variant = "about") {
+  if (reg.status === "open") return variant === "calc" ? `<div class="calc regok"><b>Register open on this phone</b><small>The serial fills itself on C1 – check it against the plate.</small></div>`
+    : `<div class="calc"><b>Register open on this phone</b><small>Check what it fills against the plates.</small></div>`;
+  if (!regLocked()) return "";
+  const head = variant === "about" ? (reg.status === "stale" ? "Equipment register – the company passcode has changed" : "Equipment register – locked on this phone")
+    : reg.status === "stale" ? "The company passcode has changed – unlock to fill the serial" : "Equipment register locked – unlock to fill the serial";
+  const why = variant === "about" ? "Type the company passcode once on this phone. The head model, serial and basic unit then fill themselves on every record, also with no signal. Or type them from the plates as before."
+    : "Type the company passcode once; the serial and basic unit then fill themselves. Or type them from the plate.";
+  return `<div class="calc regbox${variant === "about" ? "" : " small"}"><b>${head}</b><small>${why}</small>
+    <label class="f"><span class="lab">Company passcode</span><span class="in"><input class="regpass" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"${keypad()}></span></label>
+    <button type="button" class="p wide" data-regunlock="1">Unlock the register</button><p class="note regmsg" role="status"></p></div>`;
 }
-async function regUnlock() {
-  const inp = $("#regpass"), msg = $("#regmsg"), pass = inp ? inp.value : "";
+self.RR_REGBOX = regBox;     // the set-up calculator draws the same box under its head pick
+async function regUnlock(btn) {
+  const box = btn ? btn.closest(".regbox, .sheet") : null, inp = box ? box.querySelector(".regpass") : null, msg = box ? box.querySelector(".regmsg") : null, pass = inp ? inp.value : "";
   if (!R.normPasscode(pass)) { if (msg) msg.textContent = "Type the passcode first."; return; }
   if (msg) msg.textContent = "Opening…";
   try { const { key, reg: r } = await R.unlockRegister(reg.file, pass); if (inp) inp.value = "";
-    const ok = await kput({ key, salt: reg.file.salt }); K.setRegister(r); reg.status = "open";
+    const ok = await kput({ key, salt: reg.file.salt }); K.setRegister(r); reg.status = "open"; keep(REG_ASKED, reg.file.salt);
+    if (box && box.closest("#modal")) closeModal();
     if (rec && !$("#form").hidden) draw(); else if (!$("#about").hidden) about();
+    document.dispatchEvent(new CustomEvent("rr:reg"));
     if (!ok) finishMsg("The register is open now, but this phone would not keep the key – the passcode will be asked again next time.");
+    else if (box && !box.closest("#form") && !box.closest("#about")) toast("Register open on this phone – head serial and basic unit fill themselves on C1.");
   } catch { if (msg) msg.textContent = "That passcode does not open the register – check it with the office. Nothing was kept."; }
 }
-async function regForget() { await kput(null); K.setRegister(null); reg.status = R.isRegFile(reg.file) ? "locked" : "none"; about(); }
-document.addEventListener("click", (e) => { if (e.target.closest("[data-regunlock]")) regUnlock(); if (e.target.closest("[data-regforget]")) regForget(); });
-document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target && e.target.id === "regpass") { e.preventDefault(); regUnlock(); } });
+async function regForget() { await kput(null); K.setRegister(null); reg.status = R.isRegFile(reg.file) ? "locked" : "none"; about(); document.dispatchEvent(new CustomEvent("rr:reg")); }
+document.addEventListener("click", (e) => { const u = e.target.closest("[data-regunlock]"); if (u) regUnlock(u); if (e.target.closest("[data-regforget]")) regForget(); if (e.target.closest("[data-regskip]")) { keep(REG_ASKED, reg.file && reg.file.salt); closeModal(); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target && e.target.classList && e.target.classList.contains("regpass")) { e.preventDefault(); regUnlock(e.target); } });
+// the first opening on a phone (and once more after the office changes the passcode): asked once, skipping is the engineer's choice
+const REG_ASKED = "rope-record-register-asked";
+function regFirstAsk() {
+  if (!regLocked() || !reg.file || load(REG_ASKED, "") === reg.file.salt || !$("#modal").hidden) return;
+  modal(`<h2>${reg.status === "stale" ? "The company passcode has changed" : "Equipment register locked on this phone"}</h2>
+    <p>Type the company passcode once. The head model, serial and basic unit then fill themselves on every record, also with no signal.</p>
+    <label class="f"><span class="lab">Company passcode</span><span class="in"><input class="regpass" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"${keypad()}></span></label>
+    <p class="note regmsg" role="status"></p>
+    <div class="row"><button type="button" data-regskip="1">Skip – I'll type from the plates</button><button type="button" class="p" data-regunlock="1">Unlock</button></div>`);
+}
 const regSn = (model) => (K.registerData() ? K.regSerials(model) : []);
 const regBu = (model) => (K.registerData() ? K.regUnits(model).offer : []);
 
@@ -89,7 +113,7 @@ function headScreens(i) {
       [F(p + "head", "Magnetic head model", "select", { opts: K.HEAD_CHOICES, req: true }),
         // 1.9.0 (owner 30-Nov-2026, C1): no register serials in the app - typed; serials typed before on this phone are offered
         F(p + "head_sn", "Head serial No.", "text", { req: true, picks: () => (regSn(rec[p + "head"]).length > 1 ? regSn(rec[p + "head"]) : []), list: () => [...new Set([...regSn(rec[p + "head"]), ...typedBefore("head_sn", rec[p + "head"])])], hint: () => (K.registerData() ? "from the register when only one such head is held – check it against the plate; the register's serials are offered" : K.HEAD_SN_HINT) }),
-        F(p + "bu_sn", "Basic unit (optional)", "text", { picks: () => (regBu(rec[p + "head"]).length > 1 ? regBu(rec[p + "head"]) : []), list: () => [...new Set([...regBu(rec[p + "head"]), K.BU_MHPC, ...typedBefore("bu_sn")])], hint: K.BU_HINT })], { top: regBox }),
+        F(p + "bu_sn", "Basic unit (optional)", "text", { picks: () => (regBu(rec[p + "head"]).length > 1 ? regBu(rec[p + "head"]) : []), list: () => [...new Set([...regBu(rec[p + "head"]), K.BU_MHPC, ...typedBefore("bu_sn")])], hint: K.BU_HINT })], { bottom: () => regBox("c1") }),
     S("c2", "C2", "Head and liners", () => { const h = H(), c = K.compute(rec); return h ? `Measured diameter incl. coating ${c.D ? K.r1(c.D, 2) + " mm" : "–"} inside ${h.model} range <b>${h.d[0]}–${h.d[1]} mm</b> and the liner range.|PRO-AIC-0608 §5.2 head limits, C2` : "Pick the head first.|PRO-AIC-0608 C2"; },
       [F(p + "liner", "Liner set fitted", "text", { req: true, hint: () => { const l = hc().liner, rl = K.registerData() && rec[p + "head"] ? K.regLiners(rec[p + "head"]) : []; return (l ? `${l.value ? "Proposed from the manual's liner table: " : ""}${l.text} (${l.src})` : "") + (rl.length ? ` Liner sets on the register for ${rec[p + "head"]}: ${rl.join(", ")}.` : ""); } })]),
     S("c3", "C3", "Settling and function check", () => { const h = H(); return `${h && h.settle ? `Let the instrument settle <b>${h.settle} h</b> to site conditions. ` : "No settling time stated for this head. "}Self-test passes; distance counter counts both ways.|PRO-AIC-0608 §5.2, C3`; },
@@ -164,7 +188,7 @@ function sectionScreens(n) {
     { id: "rsec1", group: "Recording", step: many ? "S1" : "", chip: many ? "S1 Recording" : "Recording", title: many ? `${K.secTitle(rec, 1)} · recording` : "Recording",
       accept: () => `${site ? "The datum, and h" : "H"}ow the rope was recorded – one tap. ${K.ZERO_RULE}|${K.SEC_SRC}`,
       fields: [
-        ...(site ? [F("rec_datum", "Datum ('0') is at", "select", { opts: K.DATUMS.map((o, i) => ({ value: o, label: K.DATUM_LABELS[i] })), req: true, hint: K.ZERO_RULE }),
+        ...(site ? [F("rec_datum", "Datum ('0') is at", "select", { opts: K.DATUMS.map((o, i) => ({ value: o, label: K.DATUM_LABELS[i] })), req: true }),     // 1.11.0 F8: the rule is on the card once
           F("rec_datum_o", "Datum (other)", "text", { req: true, show: () => rec.rec_datum === K.OTHER, hint: OTHER_HINT })] : []),
         F(k("how"), "How it was recorded", "radio", { opts: K.SEC_HOW, labels: K.SEC_HOW_LABELS, req: true }),
         F(k("how_o"), "How it was recorded (other)", "text", { req: true, show: () => v("how") === K.OTHER, hint: OTHER_HINT }),
@@ -177,7 +201,9 @@ function sectionScreens(n) {
     accept: () => `Another section of the SAME rope, recorded in its own set-up. Only this section's facts are asked; the job and rope data are carried over.|${K.SEC_SRC}; owner's answers 30-Nov-2026`,
     fields: [
       F(k("start"), "Did this section start at the tape mark, or before it?", "radio", { opts: K.SEC_START, labels: K.SEC_START_LABELS, req: true }),
-      F(k("overlap"), "How far before the tape mark the head was refitted (measured)", "num", { unit: "m", req: true, show: () => v("start") === K.SEC_START[1], hint: K.OVERLAP_WHY }),
+      F(k("overlap"), "How far before the tape mark the head was refitted (measured)", "num", { unit: "m", req: true, show: () => v("start") === K.SEC_START[1], hint: () => K.OVERLAP_WHY_FOR(rec) }),
+      // 1.11.0 A4: one minimum overlap for this rope, 2.0 m unless changed (rope size, head, site); the change is recorded with the time
+      F("min_overlap", K.MIN_OVERLAP_LABEL, "num", { unit: "m", req: true, show: () => !!v("start"), hint: "a change is recorded with the time; an overlap under it is flagged amber, never a stop" }),
       F(k("name"), "Section of the rope", "radio", { opts: K.SEC_NAMES, labels: K.SEC_NAME_LABELS, req: true }),
       F(k("name_o"), "Section name (other)", "text", { req: true, show: () => v("name") === K.OTHER, hint: OTHER_HINT }),
       F(k("how"), "How it was recorded", "radio", { opts: K.SEC_HOW, labels: K.SEC_HOW_LABELS, req: true }),
@@ -189,8 +215,8 @@ function sectionScreens(n) {
       // R9 (owner 30-Nov-2026): same head as section 1, carried; a different head asks which head and a full calibration
       F(k("headsame"), "Head used for this section", "radio", { opts: ["yes", "no"], labels: () => [`Same head as section 1 (${h1()}) – carried`, "A different head – which head, and a full calibration for this section"], req: true }),
       F(k("refit"), "Head taken off and refitted for this section?", "radio", { ...YN, req: true, show: same }),
-      F(k("orient"), () => (same() ? "Head refitted the same way round (same orientation as section 1)?" : "Head fitted the same way round as section 1's head (same orientation)?"), "radio", { ...YN, req: true, show: () => !same() || v("refit") === "yes" }),
-      F(k("cal"), "Calibration redone for this section?", "radio", { ...YN, req: true, show: same, hint: "No: section 1's LMA and LF values are carried over (same head) – nothing more is asked" }),
+      F(k("orient"), () => (same() ? "Head refitted the same way round (same orientation as section 1)?" : "Head fitted the same way round as section 1's head (same orientation)?"), "radio", { ...YN, show: () => !same() || v("refit") === "yes", hint: "not answered = a warning – confirm it on site" }),     // 1.11.0 A4
+      F(k("cal"), "Calibration redone for this section?", "radio", { ...YN, req: true, show: same, hint: "If No, section 1's LMA and LF values are carried over" }),     // 1.11.0 F9
       F(k("air"), "Air value set", "num", { unit: "%", req: true, show: () => same() && v("cal") === "yes", group: "New calibration values", hint: () => { const h = K.compute(rec).heads.find((x) => x.i === 1) || {}; return h.air != null ? `${rec.h1_head} table: ${h.air} % (${h.airWorking})` : ""; } }),
       F(k("zf"), "Zero (sound) section from", "num", { unit: "m", req: true, show: () => same() && v("cal") === "yes", group: "New calibration values" }),
       F(k("zt"), "Zero (sound) section to", "num", { unit: "m", req: true, show: () => same() && v("cal") === "yes", group: "New calibration values" }),
@@ -240,7 +266,11 @@ function condScreen(n) {
 }
 const FINISH = () => ({ id: "finish", group: "Save", chip: "Save", title: rec && rec.mode ? `Save section ${rec.mode} with this rope` : "Problems, sign-off and save", finish: true, accept: () => "Every red problem fixed or given a reason; reasons and overrides are saved in the CSV with the time.|Rope Record",
   fields: rec && rec.mode ? [] : [F("notes", "Notes / remarks", "textarea", { hint: "site sheet Remarks – also where the class differs from the certificate, say why" })] });
-const SCREENS = (r) => r.mode ? [...sectionScreens(r.mode), FINISH()] : [
+// 1.11.0 A3: the Scan files screen at the end of the record (before Save), also when a section is added
+const SCANFILES = () => ({ id: "scanfiles", group: "Scan files", chip: "Scan files", title: "Scan files – one per section and pass",
+  accept: () => `Attach each scan (SLB) file to its section and pass – from Files, e.g. straight off the basic unit. Save and Share give the files beside the Kuzo file and the CSV, and the Kuzo file lists which file is which.|${K.SCAN_FILES_SRC}`,
+  fields: [], custom: () => scanFilesHTML() });
+const SCREENS = (r) => r.mode ? [...sectionScreens(r.mode), ...(K.secCount(r) ? [SCANFILES()] : []), FINISH()] : [
   { id: "job", group: "Job", title: "Job", accept: () => "Rope and extent confirmed with the client's representative.|PRO-AIC-0608 A1",
     fields: [
       F("type", "Job type", "radio", { opts: ["site", "reference"], labels: ["Site rope", "Reference rope"], req: true }),
@@ -250,11 +280,14 @@ const SCREENS = (r) => r.mode ? [...sectionScreens(r.mode), FINISH()] : [
       F("position", "Crane / rope position", "text", { req: () => !isRef(rec) }),
       // 1.10.0 (owner 30-Nov-2026): the record may be filled in later at the office - the time on site is set here
       F("insp_at", K.INSP_LABEL, "datetime", { req: () => rec.inspDefault != null, hint: () => (rec.inspDefault != null ? "" : "not asked when this record was made – optional") }),
-      F("date", "Test date", "date", { req: true, hint: "follows the date of inspection on site – change it only if it differs" }),
+      // owner's answer Q4: today by default (editable when filled later from a paper checklist); the job order's date shown beside it
+      F("date", "Test date", "date", { req: true, hint: () => (rec.jo_date ? `job order date: ${rec.jo_date} – the test date is the day on site` : "follows the date of inspection on site – change it only if it differs") }),
       F("engineer", "Engineer (MRT Level II)", "text", { req: true, hint: "filled in: last used on this phone" }),
       F("location", "Location", "text"),
       F("length", "Installed rope length (when known)", "num", { unit: "m", hint: "from the client – Kuzo checks the odometer length against it (C6); blank if not known" }),
-    ] },
+    ],
+    // 1.11.0 A2: read the job order (photo / PDF) - each value with its source line and Accept, as Read from photo
+    top: () => (isRef(rec) ? "" : `<div class="ocrcard"><button type="button" class="p wide" data-jobread="1">📄 Read the job order (photo / PDF)</button><small>Reads the job order No., client, location, crane / rope position, date and engineer on the phone, offline; you accept or change each value.</small></div>`) },
   { id: "rope", group: "Rope", title: "Rope data", accept: () => "Nominal and measured diameter from the certificate; two caliper readings at 90° to each other at the widest point; A and δmax with their source, or the RCN.|Owner's ruling D2 (24-Nov-2026); PRO-AIC-0608 B2, A3",
     fields: [
       F("dnom", "Nominal diameter d (certificate)", "num", { unit: "mm", req: true }),
@@ -283,6 +316,9 @@ const SCREENS = (r) => r.mode ? [...sectionScreens(r.mode), FINISH()] : [
       F("isoclass", "ISO 2408 class (for the C and K factors)", "select", { opts: [...K.ISO_CLASS_OPTS, K.ISO_NONE], req: () => rec.asrc === K.A_ISO,
         hint: "needed when A is calculated, and for the ISO 2408 breaking force" }),
       F("maker", "Rope maker", "text", { hint: "optional – site sheet \"Rope maker\"" }),
+      // 1.11.0 (review fix 7): the certificate's number and the rope length it states
+      F("cert_no", "Certificate No.", "text", { hint: "optional – the rope certificate's number" }),
+      F("cert_len", "Rope length on the certificate", "num", { unit: "m", hint: "optional – the length the certificate states (not the installed length on the Job screen)" }),
       F("part_no", "Part No. (certificate / tag)", "text", { hint: "optional" }),
       F("reel_no", "Reel No.", "text", { hint: "optional" }),
       F("bf", "Breaking force – rope certificate", "num", { unit: "kN", hint: "optional – every figure is labelled by its source", group: "Breaking force (optional)", tag: () => (K.num(rec.bf) ? K.bfNoIsoNote(rec) : "") }),
@@ -294,7 +330,7 @@ const SCREENS = (r) => r.mode ? [...sectionScreens(r.mode), FINISH()] : [
       F("dmax", "Largest wire δmax", "num", { unit: "mm", req: () => rec.dmaxsrc && rec.dmaxsrc !== K.DMAX_SOURCES[2], show: () => rec.dmaxsrc && rec.dmaxsrc !== K.DMAX_SOURCES[2] }),
       F("dmax_est", `Show ${K.DMAX_EST_LABEL}?`, "radio", { opts: ["yes", ""], labels: ["Yes – information only", "No"], hint: "optional; never sets the LF limit" }),
     ],
-    top: () => `<div class="ocrcard"><button type="button" class="p wide" data-ocr="1">📷 Read from photo – certificate or tag</button><small>Reads diameter, construction, grade, part / reel No. on the phone, offline; you accept or change each value.</small></div>`,
+    top: () => `<div class="ocrcard"><button type="button" class="p wide" data-ocr="1">📷 Read from photo – certificate or tag</button><small>Reads diameter, construction, grade, certificate number, maker, length, breaking force, part / reel No. – from a photo or the PDF, on the phone, offline; you accept or change each value.</small></div>`,
     bottom: () => { const c = K.compute(rec), b = c.bf, dd = c.dia;
       return (c.D ? `<div class="calc"><b>Measured diameter ${K.r1(c.D, 2)} mm</b><small>mean of ${c.da} and ${c.db} mm at the widest point – selects the head and liners</small><i class="src">PRO-AIC-0608 C2; owner's ruling D2</i></div>` : "")
         + (dd ? `<div class="calc${dd.amber ? " amberbox" : ""}"><b>Diameter change: ${dd.base && dd.pct != null ? `${dd.kind === "increase" ? "+" : dd.kind === "decrease" ? "−" : ""}${K.r1(dd.pct, dd.kind === "decrease" ? 2 : 1)} % on the ${esc(dd.base.label)} ${dd.base.v} mm${dd.amber ? " – check (advice only)" : ""}` : "no d_ref or as-made diameter"}</b><small>${esc([dd.text, dd.nomText].filter(Boolean).join(" · "))}</small><i class="src">${esc(dd.src)}</i></div>` : "")
@@ -309,6 +345,7 @@ const SCREENS = (r) => r.mode ? [...sectionScreens(r.mode), FINISH()] : [
       ...K.SECTIONS.flatMap((s) => [F(`${s}_from`, "From", "num", { unit: "m", req: s === "A", group: `Section ${s}` }), F(`${s}_to`, "To", "num", { unit: "m", req: s === "A", group: `Section ${s}` }),
         F(`${s}_w`, "Wires cut", "int", { req: s === "A", group: `Section ${s}` }), F(`${s}_gap`, "Gap", "num", { unit: "mm", group: `Section ${s}` })])] }] : []),
   ...Array.from({ length: K.secCount(r) }, (_, k) => sectionScreens(k + 1)).flat(),
+  ...(K.secCount(r) ? [SCANFILES()] : []),
   FINISH(),
 ];
 
@@ -342,7 +379,7 @@ function input(f) {
   // 1.10.0 (UI check): every filled value says where it came from
   const fsrc = rec.autoSrc && rec.autoSrc[f.id];
   const filled = rec.auto && rec.auto[f.id] != null && String(rec[f.id] ?? "") === rec.auto[f.id] ? ` <i class="filled">filled in${fsrc ? " – from " + esc(fsrc) : ""}</i>`
-    : rec.fromPhoto && rec.fromPhoto[f.id] && String(rec[f.id] ?? "") === String(rec.fromPhoto[f.id].value) ? ` <i class="filled">${esc(K.fromPhotoText(rec.fromPhoto[f.id]))}</i>`
+    : rec.fromPhoto && rec.fromPhoto[f.id] && String(rec[f.id] ?? "") === String(rec.fromPhoto[f.id].value) ? ` <i class="filled">${esc(K.fromDocText(rec.fromPhoto[f.id]))}</i>`
     : f.id === "insp_at" && rec.inspDefault != null && String(v) === rec.inspDefault ? ' <i class="filled">filled in – from the time this record was started; change it if the inspection was at another time</i>'
     : rec.carried && rec.carried[f.id] != null && String(rec[f.id] ?? "") === rec.carried[f.id] ? ' <i class="filled">from the set-up calculator</i>'
     : rec.changes && rec.changes[f.id] ? ' <i class="filled chg">changed – recorded</i>' : "";
@@ -475,7 +512,7 @@ function draw() {
   if (cur >= screens.length) cur = screens.length - 1;
   const s = screens[cur];
   $("#calc").hidden = true; $("#home").hidden = true; $("#about").hidden = true; $("#form").hidden = false; $("#bar").hidden = false;
-  $("#where").textContent = `${s.group}${s.step ? " · " + s.step : ""} · ${cur + 1} of ${screens.length}`;
+  $("#where").textContent = `${s.group}${s.step ? " · " + s.step : ""}`;     // 1.11.0 F10: no step total (it changed as screens appeared)
   $("#title").textContent = s.title;
   if (s.id.endsWith("-c4") && !rec[s.id.replace(/-c4$/, "") + "_cal_time"]) { const d = new Date(); rec[s.id.replace(/-c4$/, "") + "_cal_time"] = `${p2(d.getHours())}:${p2(d.getMinutes())}`; }
   let html = "", g = null;
@@ -487,6 +524,7 @@ function draw() {
   if (g) html += "</div>";
   if (s.custom) html += s.custom();
   $("#fields").innerHTML = html;
+  if (!$("#msg").hidden && msgOn && msgOn !== s.id) { $("#msg").hidden = true; msgOn = null; }     // 1.11.0 F4
   document.querySelectorAll(".nextrow").forEach((x) => x.remove()); if ($("#msg").hidden) $("#save").textContent = "Save record";
   drawSteps(); drawLive(); saveDraft();
 }
@@ -567,7 +605,7 @@ $("#fields").addEventListener("change", (e) => {
   if (t.matches("input[type=radio]")) rec[t.name] = t.value; else if (t.id) rec[t.id] = t.value;
   noteChange(t.name || t.id);
   // 1.9.0 answer 2: "before the tape mark" proposes the advised 2.0 m (the engineer types the distance measured)
-  const sm = (t.name || "").match(/^rs(\d+)_start$/); if (sm && t.value === K.SEC_START[1] && String(rec[`rs${sm[1]}_overlap`] ?? "").trim() === "") rec[`rs${sm[1]}_overlap`] = K.OVERLAP_ADVISED;
+  const sm = (t.name || "").match(/^rs(\d+)_start$/); if (sm && t.value === K.SEC_START[1] && String(rec[`rs${sm[1]}_overlap`] ?? "").trim() === "") rec[`rs${sm[1]}_overlap`] = String(K.minOverlap(rec).toFixed(1));
   // answer 4: the direction words follow how the section was recorded - a choice that no longer fits is cleared
   const hm = (t.name || "").match(/^rs(\d+)_how$/); if (hm && rec[`rs${hm[1]}_dir`] && !K.dirChoices(rec[`rs${hm[1]}_how`])[0].includes(rec[`rs${hm[1]}_dir`])) delete rec[`rs${hm[1]}_dir`];
   if (t.id === "ckey" && rec.ckey === K.CONSTR_OTHER && rec.auto && rec.construction === rec.auto.construction) { rec.construction = ""; delete rec.auto.construction; }
@@ -587,8 +625,75 @@ document.addEventListener("click", (e) => {
 });
 $("#steps").addEventListener("click", (e) => { const b = e.target.closest("[data-go]"); if (!b || b.disabled) return; cur = +b.dataset.go; draw(); scrollTo(0, 0); });
 $("#back").addEventListener("click", () => { if (cur > 0) { cur--; draw(); scrollTo(0, 0); } });
-$("#next").addEventListener("click", () => { if ($("#next").disabled) return; cur++; rec.reach = Math.max(rec.reach ?? 0, cur); draw(); scrollTo(0, 0); });
+$("#next").addEventListener("click", () => { if ($("#next").disabled) return; const from = screens[cur] && screens[cur].id; cur++; rec.reach = Math.max(rec.reach ?? 0, cur); draw(); scrollTo(0, 0); scanAskOnLeave(from); });
 $("#menu").addEventListener("click", () => { saveDraft(); home(); });
+
+// ---------------- 1.11.0 A3 scan files ----------------
+// Each SLB file is kept on the phone (IndexedDB, its own store) under an id; the record keeps section, pass, name, size,
+// SHA-256 and the time. Attaching a file to a row that has one replaces it.
+const SDB = "rope-record-scans", SST = "scans", scanMem = new Map();
+const sdb = () => new Promise((res, rej) => { const q = indexedDB.open(SDB, 1); q.onupgradeneeded = () => q.result.createObjectStore(SST); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+async function scanPut(id, bytes) { scanMem.set(id, bytes); try { const db = await sdb(); await new Promise((res, rej) => { const t = db.transaction(SST, "readwrite"); t.objectStore(SST).put(bytes, id); t.oncomplete = res; t.onerror = () => rej(t.error); }); return true; } catch { return false; } }
+async function scanGet(id) { if (scanMem.has(id)) return scanMem.get(id); try { const db = await sdb(); return await new Promise((res, rej) => { const q = db.transaction(SST).objectStore(SST).get(id); q.onsuccess = () => res(q.result ?? null); q.onerror = () => rej(q.error); }); } catch { return null; } }
+async function scanDel(id) { scanMem.delete(id); try { const db = await sdb(); db.transaction(SST, "readwrite").objectStore(SST).delete(id); } catch {} }
+const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+async function sha256Of(bytes) { try { if (crypto.subtle) return hex(await crypto.subtle.digest("SHA-256", bytes)); } catch {} return K.sha256Hex(bytes); }
+function scanFilesHTML() {
+  const rows = K.scanFileRows(rec), dup = new Set(K.scanFileChecks(rec).flatMap((x) => K.scanFilesOf(rec).filter((f) => x.text.includes(`section ${f.sec} pass ${f.pass}`)).map((f) => `${f.sec}|${f.pass}`)));
+  let html = "", sec = 0;
+  for (const r of rows) {
+    if (r.sec !== sec) { if (sec) html += `<button type="button" class="wide" data-scanadd="${sec}">+ Add pass ${K.SCAN_PASSES[K.scanCount(rec, sec)] || ""}</button></div>`; sec = r.sec; html += `<div class="sec"><h3>${esc(K.secTitle(rec, sec))}</h3>`; }
+    const f = K.scanFileAt(rec, r.sec, r.pass), sn = String(rec[K.scanKey(r.sec, r.pass)] ?? "").trim(), key = `${r.sec}|${r.pass}`;
+    html += `<div class="sfrow${f ? " has" : ""}${dup.has(key) ? " p-amber" : ""}" data-sf="${key}"><b>Pass ${r.pass}${sn ? ` · scan No. ${esc(sn)}` : ""}</b>
+      ${f ? `<small>📎 ${esc(f.name)} · ${esc(K.fileSize(f.bytes))} · SHA-256 ${esc(String(f.sha256 || "").slice(0, 12))}…</small>` : `<small>No file attached.</small>`}
+      <span class="row"><label class="photo-in alt"><input type="file" data-sfadd="${key}"><span>${f ? "Replace the file" : "📎 Attach the SLB file"}</span></label>${f ? `<button type="button" data-sfrm="${key}">Remove</button>` : ""}</span></div>`;
+  }
+  if (sec) html += `<button type="button" class="wide" data-scanadd="${sec}">+ Add pass ${K.SCAN_PASSES[K.scanCount(rec, sec)] || ""}</button></div>`;
+  const n = K.scanFilesOf(rec).length;
+  return html + `<p class="note">${n ? `${n} file${n > 1 ? "s" : ""} attached` : "No file attached yet"} – optional. Files stay on this phone until the record is saved and shared.</p><p id="sf_msg" class="note" role="status"></p>`;
+}
+// attach one SLB file to section sec, pass (replaces the file on that row)
+async function attachScan(sec, pass, file) {
+  const msg = $("#sf_msg"); if (msg) msg.textContent = `Reading ${file.name}…`;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer()), sha = await sha256Of(bytes), id = uid("f"), ok = await scanPut(id, bytes);
+    const old = K.scanFileAt(rec, sec, pass); if (old) scanDel(old.id);
+    rec.scanFiles = [...K.scanFilesOf(rec).filter((f) => !(f.sec === sec && f.pass === pass)), { id, sec, pass, name: file.name, bytes: bytes.length, sha256: sha, time: stamp() }];
+    saveDraft(); draw();
+    finishMsg(`${file.name} attached to ${K.secTitle(rec, sec)}, pass ${pass} (${K.fileSize(bytes.length)}).${ok ? "" : " WARNING: the phone would not keep the file – save and share this record before closing the app."}`);
+    const dupNow = K.scanFileChecks(rec); if (dupNow.length) popProblems(dupNow);
+  } catch { if (msg) msg.textContent = "That file could not be read – attach it again."; }
+}
+$("#fields").addEventListener("change", async (e) => {
+  const inp = e.target.closest("[data-sfadd]"); if (!inp || !inp.files || !inp.files[0]) return;
+  e.stopImmediatePropagation();
+  const [sec, pass] = inp.dataset.sfadd.split("|"), file = inp.files[0]; inp.value = "";
+  await attachScan(+sec, pass, file);
+}, true);
+// owner's answer Q7 (30-Nov-2026): SLB files are NOT mandatory. After each pass (its scan number typed, or leaving the
+// section's recording screen) the app asks once "Add the SLB file for this pass?" – Add / Skip. No warning, never a stop.
+const askQueue = [];
+function askScan(list) {
+  for (const x of list) if (!askQueue.some((q) => q.sec === x.sec && q.pass === x.pass)) askQueue.push(x);
+  if (!$("#modal").hidden) return; const x = askQueue.shift(); if (!x || !rec) return;
+  const key = `${x.sec}|${x.pass}`; rec.sfAsked = rec.sfAsked || {};
+  if (rec.sfAsked[key] || K.scanFileAt(rec, x.sec, x.pass)) { askScan([]); return; }
+  rec.sfAsked[key] = stamp(); saveDraft();
+  const sn = String(rec[K.scanKey(x.sec, x.pass)] ?? "").trim();
+  modal(`<h2>Add the SLB file for this pass?</h2><p>${esc(K.secTitle(rec, x.sec))}, pass ${x.pass}${sn ? ` (scan No. ${esc(sn)})` : ""}. From Files – e.g. straight off the basic unit. Not needed to save the record; it can also be added later on the Scan files screen.</p>
+    <div class="row"><button type="button" data-sfskip="1">Skip</button><label class="photo-in alt"><input type="file" id="sf_now"><span>📎 Add the SLB file</span></label></div>`, (el) => {
+    el.querySelector("[data-sfskip]").addEventListener("click", () => { closeModal(); askScan([]); });
+    el.querySelector("#sf_now").addEventListener("change", async (ev) => { const f = ev.target.files && ev.target.files[0]; if (!f) return; closeModal(); await attachScan(x.sec, x.pass, f); askScan([]); });
+  });
+}
+$("#fields").addEventListener("focusout", (e) => { const m = (e.target.id || "").match(/^rs(\d+)_scan_([a-z])$/); if (m && String(e.target.value || "").trim()) setTimeout(() => askScan([{ sec: +m[1], pass: m[2].toUpperCase() }]), 0); });
+const scanAskOnLeave = (from) => { const m = (from || "").match(/^rsec(\d+)$/); if (!m) return; const n = +m[1];
+  askScan(K.SCAN_PASSES.slice(0, K.scanCount(rec, n)).split("").map((pass) => ({ sec: n, pass }))); };
+$("#fields").addEventListener("click", (e) => {
+  const r = e.target.closest("[data-sfrm]"); if (!r) return;
+  const [sec, pass] = r.dataset.sfrm.split("|"), f = K.scanFileAt(rec, +sec, pass); if (!f) return;
+  rec.scanFiles = K.scanFilesOf(rec).filter((x) => x !== f); scanDel(f.id); saveDraft(); draw();
+});
 
 // ---------------- 1.9.0 condition at a position: entries, photos ----------------
 // Photo pictures are kept in the phone's IndexedDB (not in the records' localStorage, which is small); the record keeps
@@ -611,15 +716,6 @@ async function photosFor(r) {
   return out;
 }
 const hasPhotos = (r) => (r.cond || []).some((e) => (e.photos || []).length) || (r.photos || []).length > 0;
-// a picture taken or chosen on the phone -> JPEG, long side at most 1600 px
-async function readPhoto(file) {
-  const url = URL.createObjectURL(file), img = new Image();
-  try { await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error("not a picture")); img.src = url; }); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
-  const sc = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight)), w = Math.round(img.naturalWidth * sc), h = Math.round(img.naturalHeight * sc);
-  const cv = document.createElement("canvas"); cv.width = w; cv.height = h; cv.getContext("2d").drawImage(img, 0, 0, w, h);
-  const data = cv.toDataURL("image/jpeg", 0.8);
-  return { data, width: w, height: h, bytes: Math.round((data.length - data.indexOf(",") - 1) * 3 / 4) };
-}
 const uid = (p) => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 const corrText = (e) => (e.corr === K.OTHER ? `other: ${e.corr_o || ""}` : e.corr || "–");
 function condListHTML(n) {
@@ -646,7 +742,7 @@ function condDialog(n, id) {
     ${box("bw", "Visible broken wires (count)", e.bw, "", "outer breaks seen at this position; 0 if none seen", "numeric")}
     <div class="sec"><h3>Diameter (two readings at 90°)</h3>${box("da", "Reading 1", e.da, "mm", "blank if not measured")}${box("db", "Reading 2 at 90° to reading 1", e.db, "mm")}<ul id="ce_warn" class="checks"></ul><p id="ce_dia" class="calc"></p></div>
     <div class="sec"><h3>Photos</h3><div id="ce_photos"></div>
-      <label class="photo-in"><input id="ce_file" type="file" accept="image/*" capture="environment"><span>📷 Take or add a photo</span></label></div>
+      ${fileBtns("ce_file", "📷 Take a photo", "📄 Choose a stored photo or PDF")}</div>
     <ul id="ce_probs" class="checks"></ul>
     <div class="row"><button type="button" id="m-cancel">Cancel</button><button type="button" class="p" id="m-save" disabled>Save entry</button></div>`, (el) => {
     const q = (x) => el.querySelector(x);
@@ -671,12 +767,13 @@ function condDialog(n, id) {
     el.addEventListener("input", (ev) => { const c = ev.target.dataset.cap; if (c) { const p = e.photos.find((x) => x.id === c); if (p) p.caption = ev.target.value; } upd(); });
     el.addEventListener("change", async (ev) => {
       if (ev.target.id === "ce_corr") upd();
-      if (ev.target.id === "ce_file" && ev.target.files && ev.target.files[0]) {
+      const cf = pickedFile(ev, "ce_file");
+      if (cf) {
         photoErr = "";
-        try { const ph = await readPhoto(ev.target.files[0]), pid = uid("p"), ok = await photoPut(pid, ph.data);
+        try { const ph = await readPhoto(cf), pid = uid("p"), ok = await photoPut(pid, ph.data);
           e.photos.push({ id: pid, caption: "", mime: "image/jpeg", width: ph.width, height: ph.height, bytes: ph.bytes }); added.push(pid);
           if (!ok) finishMsg("WARNING: the phone would not keep the photo – save and share this record before closing the app.");
-        } catch { photoErr = "That file could not be read as a picture – take the photo again."; }
+        } catch { photoErr = "That file could not be read as a picture (or a PDF page) – take the photo again."; }
         ev.target.value = ""; drawPhotos();
       }
     });
@@ -719,14 +816,14 @@ function photoDialog(n, kind, id) {
   let fresh = null, err = "";
   const start = JSON.stringify(p);
   modal(`<h2>${esc(K.photoKindLabel(p.kind))}</h2><p class="note">${esc(K.secTitle(rec, n))} · ${esc(ropeLine(rec))}</p>
-    <div id="sp_pic"></div><label class="photo-in"><input id="sp_file" type="file" accept="image/*" capture="environment"><span id="sp_take">📷 Take or add the photo</span></label>
+    <div id="sp_pic"></div>${fileBtns("sp_file", "📷 Take a photo", "📄 Choose a stored photo or PDF")}
     <label class="f" data-c="at"><span class="lab">Position along the rope</span><small>metres from the datum (where the head, the mark or the damage is)</small><span class="in"><input id="sp_at" type="text" inputmode="decimal" autocomplete="off" value="${esc(p.at)}"><span class="unit">m</span></span></label>
     <label class="opt"><input id="sp_off" type="checkbox" ${p.off ? "checked" : ""}><span>Not a place on the rope (certificate, tag, display)</span></label>
     <label class="f" data-c="note"><span class="lab">Short note${p.kind === K.PHOTO_OTHER ? ' <i class="req">required</i>' : ""}</span><small>what it shows – at most ${K.PHOTO_NOTE_MAX} characters</small><textarea id="sp_note" rows="2" maxlength="${K.PHOTO_NOTE_MAX + 50}">${esc(p.note)}</textarea></label>
     <ul id="sp_probs" class="checks"></ul>
     <div class="row"><button type="button" id="m-cancel">Cancel</button><button type="button" class="p" id="m-save" disabled>Save photo</button></div>`, (el) => {
     const q = (x) => el.querySelector(x);
-    const pic = async () => { const d = fresh ? fresh.data : p.has ? await photoGet(p.id) : null; q("#sp_pic").innerHTML = d ? `<img class="spimg" src="${d}" alt="">` : p.has ? `<p class="note">picture not on this phone</p>` : ""; q("#sp_take").textContent = d || p.has ? "📷 Take it again" : "📷 Take or add the photo"; };
+    const pic = async () => { const d = fresh ? fresh.data : p.has ? await photoGet(p.id) : null; q("#sp_pic").innerHTML = d ? `<img class="spimg" src="${d}" alt="">` : p.has ? `<p class="note">picture not on this phone</p>` : ""; const t = el.querySelector("#sp_file + span"); if (t) t.textContent = d || p.has ? "📷 Take it again" : "📷 Take a photo"; };
     const upd = () => {
       p.at = q("#sp_at").value.trim(); p.off = q("#sp_off").checked; p.note = q("#sp_note").value; q("[data-c=at]").hidden = p.off;
       const pr = K.sitePhotoProblems(p);
@@ -735,9 +832,10 @@ function photoDialog(n, kind, id) {
       q("#m-save").disabled = pr.length > 0;
     };
     el.addEventListener("input", upd); el.addEventListener("change", async (ev) => {
-      if (ev.target.id === "sp_file" && ev.target.files && ev.target.files[0]) {
+      const sf = pickedFile(ev, "sp_file");
+      if (sf) {
         err = "";
-        try { fresh = await readPhoto(ev.target.files[0]); p.has = true; p.mime = "image/jpeg"; p.width = fresh.width; p.height = fresh.height; p.bytes = fresh.bytes; }
+        try { fresh = await readPhoto(sf); p.has = true; p.mime = "image/jpeg"; p.width = fresh.width; p.height = fresh.height; p.bytes = fresh.bytes; }
         catch { err = "That file could not be read as a picture – take the photo again."; }
         ev.target.value = ""; await pic();
       }
@@ -767,55 +865,120 @@ $("#fields").addEventListener("click", (e) => {
   if (a) photoDialog(+a.dataset.padd, a.dataset.kind); else if (ed) photoDialog(+screens[cur].id.replace("photos", ""), null, ed.dataset.pedit); else if (de) photoDelete(de.dataset.pdel);
 });
 
-// ---------------- 1.10.0 read from photo (item 6; kept - owner Q-R2, 30-Nov-2026) ----------------
-// The text reader (vendor/ocr: Tesseract.js, offline, about 7 MB in its own cache) is loaded only when asked. Local paths
-// only - the library's own default addresses on the internet are never used; nothing leaves the phone.
+// ---------------- read a document: certificate or tag (1.10.0), job order (1.11.0 A2) - photo or PDF ----------------
+// The text reader (vendor/ocr: Tesseract.js, offline, about 7 MB in its own cache) and the PDF reader (vendor/pdf: pdf.js,
+// offline, in its own cache) are loaded only when asked. Local paths only - nothing leaves the phone. A PDF's own text is
+// used where the page has it; a scanned page is drawn and read like a photo, page by page.
 const SIMD_OK = (() => { try { return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11])); } catch { return false; } })();
-let ocrLib = null;
+let ocrLib = null, pdfLib = null;
 const loadScript = (src) => new Promise((res, rej) => { const t = document.createElement("script"); t.src = src; t.onload = res; t.onerror = () => rej(new Error("the reader could not start")); document.head.append(t); });
-async function ocrRead(dataUrl) {
+// text, and (for a job order) each word with its box, from the photo reader's TSV output
+async function ocrRun(dataUrl, words = false) {
   if (!ocrLib) { await loadScript("./vendor/ocr/tesseract.min.js"); ocrLib = self.Tesseract; }
   const w = await ocrLib.createWorker("eng", 1, { workerPath: "./vendor/ocr/worker.min.js", corePath: "./vendor/ocr/tesseract-core-simd-lstm.wasm.js", langPath: "./vendor/ocr", gzip: true, cacheMethod: "none", workerBlobURL: false, logger: () => {} });
-  try { return (await w.recognize(dataUrl)).data.text; } finally { await w.terminate(); }
+  try { const r = await w.recognize(dataUrl, {}, { text: true, tsv: !!words }); return { text: r.data.text || "", tsv: r.data.tsv || "" }; } finally { await w.terminate(); }
 }
-// grey, contrast stretched, table lines taken out, long side 2000 px: a cleaner page for the reader (calc.js ocrClean; the colour photo is kept as taken)
-async function ocrPrep(file) {
+const tsvWords = (tsv) => String(tsv || "").split("\n").map((l) => l.split("\t")).filter((c) => c[0] === "5" && c[11] && c[11].trim())
+  .map((c) => ({ t: c[11].trim(), x0: +c[6], y0: +c[7], x1: +c[6] + +c[8], y1: +c[7] + +c[9] }));
+const isPdfFile = (f) => !!f && (f.type === "application/pdf" || /\.pdf$/i.test(f.name || ""));
+async function imageOf(file) {
   const url = URL.createObjectURL(file), img = new Image();
   try { await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error("not a picture")); img.src = url; }); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
-  const sc = Math.min(1, 2000 / Math.max(img.naturalWidth, img.naturalHeight)), w = Math.round(img.naturalWidth * sc), h = Math.round(img.naturalHeight * sc);
-  const cv = document.createElement("canvas"); cv.width = w; cv.height = h; const g = cv.getContext("2d"); g.drawImage(img, 0, 0, w, h);
-  const d = g.getImageData(0, 0, w, h); K.ocrClean(d.data, w, h);
-  g.putImageData(d, 0, 0); return cv.toDataURL("image/png");
+  return img;
 }
-function ocrDialog() {
-  let found = [], photo = null, busy = false;
-  const body = (inner) => `<h2>Read from photo</h2><p class="note">Certificate, reel label or rope tag: flat, filling the screen, no glare. The phone reads it – nothing is sent anywhere.</p>${inner}`;
-  const ask = () => modal(body(`${SIMD_OK ? "" : `<p class="stop">This phone's browser cannot run the reader (it needs WebAssembly SIMD – iPhone iOS 16.4 or later, a current Chrome). Type the values instead.</p>`}
-    <label class="photo-in"><input id="oc_file" type="file" accept="image/*" capture="environment" ${SIMD_OK ? "" : "disabled"}><span>📷 Take or choose the photo</span></label><p id="oc_msg" class="note" role="status"></p>
+const canvasOf = (src, w0, h0, long) => { const sc = Math.min(1, long / Math.max(w0, h0)), cv = document.createElement("canvas"); cv.width = Math.round(w0 * sc); cv.height = Math.round(h0 * sc); cv.getContext("2d").drawImage(src, 0, 0, cv.width, cv.height); return cv; };
+const jpegOf = (cv) => { const data = cv.toDataURL("image/jpeg", 0.8); return { data, width: cv.width, height: cv.height, bytes: Math.round((data.length - data.indexOf(",") - 1) * 3 / 4) }; };
+// grey, contrast stretched, table lines taken out, long side 2000 px: a cleaner page for the reader (calc.js ocrClean)
+function ocrPrep(src, w0, h0) {
+  const cv = canvasOf(src, w0, h0, 2000), g = cv.getContext("2d"), d = g.getImageData(0, 0, cv.width, cv.height);
+  K.ocrClean(d.data, cv.width, cv.height); g.putImageData(d, 0, 0); return { url: cv.toDataURL("image/png"), w: cv.width };
+}
+async function loadPdf() {
+  if (!pdfLib) { pdfLib = await import("./vendor/pdf/pdf.min.mjs"); pdfLib.GlobalWorkerOptions.workerSrc = "./vendor/pdf/pdf.worker.min.mjs"; }
+  return pdfLib;
+}
+// the pages of a PDF (at most `max`): each page's words with their boxes (its own text) and the page drawn (long side 2000 px)
+async function pdfPages(file, max = 6) {
+  const L = await loadPdf(), doc = await L.getDocument({ data: new Uint8Array(await file.arrayBuffer()), wasmUrl: "./vendor/pdf/wasm/", isEvalSupported: false, enableXfa: false }).promise, out = [];
+  for (let p = 1; p <= Math.min(max, doc.numPages); p++) {
+    const pg = await doc.getPage(p), vp1 = pg.getViewport({ scale: 1 }), tc = await pg.getTextContent();
+    const words = tc.items.filter((it) => it.str && it.str.trim()).map((it) => { const h = Math.abs(it.transform[3]) || 8, x = it.transform[4], y = vp1.height - it.transform[5]; return { t: it.str, x0: x, x1: x + it.width, y0: y - h, y1: y }; });
+    const vp = pg.getViewport({ scale: 2000 / Math.max(vp1.width, vp1.height) }), cv = document.createElement("canvas"); cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
+    const g = cv.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height); await pg.render({ canvasContext: g, viewport: vp }).promise;
+    out.push({ page: p, of: doc.numPages, words, W: vp1.width, canvas: cv });
+  }
+  return out;
+}
+// a picture taken or chosen on the phone (or the first page of a PDF) -> JPEG, long side at most 1600 px
+async function readPhoto(file) {
+  if (isPdfFile(file)) { const [pg] = await pdfPages(file, 1); return { ...jpegOf(canvasOf(pg.canvas, pg.canvas.width, pg.canvas.height, 1600)), pdf: true }; }
+  const img = await imageOf(file); return jpegOf(canvasOf(img, img.naturalWidth, img.naturalHeight, 1600));
+}
+// 1.11.0 F6: wherever a file is taken - "Take a photo" (camera) and "Choose a stored photo or PDF" (no camera)
+const fileBtns = (id, take = "📷 Take a photo", pick = "📄 Choose a stored photo or PDF", disabled = false) =>
+  `<span class="filebtns"><label class="photo-in"><input id="${id}" type="file" accept="image/*" capture="environment" ${disabled ? "disabled" : ""}><span>${take}</span></label><label class="photo-in alt"><input id="${id}_pick" type="file" accept="image/*,application/pdf,.pdf" ${disabled ? "disabled" : ""}><span>${pick}</span></label></span>`;
+const pickedFile = (ev, id) => (ev.target && (ev.target.id === id || ev.target.id === id + "_pick") && ev.target.files && ev.target.files[0]) || null;
+// what one document gives: [{ field, label, value, line, text, warn, replaces, page }] and a picture of it
+async function readDocument(file, kind, rec, say) {
+  const job = kind === "job", found = [], have = new Set(), add = (xs, page) => { for (const x of xs) if (!have.has(x.field)) { have.add(x.field); found.push({ ...x, page }); } };
+  const pick = (rows, text) => (job ? K.readJobRows(rows && rows.length ? rows : K.rowsFromText(text), rec) : K.readCertText(text, rec));
+  const needReader = async () => { if (!SIMD_OK) throw new Error("This phone's browser cannot run the photo reader (it needs WebAssembly SIMD – iPhone iOS 16.4 or later, a current Chrome). Type the values instead.");
+    if (!(await caches.match("./vendor/ocr/eng.traineddata.gz")) && !navigator.onLine) throw new Error("The reader is not on this phone yet – open the app once with signal, then try again."); };
+  let photo = null, all = "", byPage = [];
+  if (isPdfFile(file)) {
+    say("Opening the PDF…");
+    const pages = await pdfPages(file);
+    photo = { ...jpegOf(canvasOf(pages[0].canvas, pages[0].canvas.width, pages[0].canvas.height, 1600)), pdf: true, pages: pages[0].of, read: pages.length };
+    for (const pg of pages) {
+      let rows = K.rowsFromBoxes(pg.words, pg.W), text = rows.map((r) => r.cells.map((c) => c.t).join("  ")).join("\n");
+      let got = text.replace(/\s/g, "").length < 20 ? [] : pick(rows, text);
+      // a scanned page (no text of its own), or a page whose own text gives nothing (a stamp, a font with no letters): read as a picture
+      if (!got.length && (SIMD_OK || text.replace(/\s/g, "").length < 20)) { await needReader(); say(`Reading page ${pg.page} of ${pg.of} as a picture… a few seconds.`); const pr = ocrPrep(pg.canvas, pg.canvas.width, pg.canvas.height), o = await ocrRun(pr.url, job); text = o.text; rows = job ? K.rowsFromBoxes(tsvWords(o.tsv), pr.w) : null; got = pick(rows, text); }
+      all += (all ? "\n" : "") + `— page ${pg.page} —\n` + text;
+      if (job) add(got, pages.length > 1 || pg.of > 1 ? pg.page : null);
+      else if (got.length) byPage.push({ page: pg.page, found: got.map((x) => ({ ...x, page: pages.length > 1 || pg.of > 1 ? pg.page : null })) });
+    }
+    // owner's answer Q10 (held certificates): one PDF can hold several certificates (different ropes) - the values come from ONE
+    // page, the one with the most rope values; the other pages with values are offered as "Use page n" (never mixed)
+    if (!job && byPage.length) { byPage.sort((a, b) => b.found.length - a.found.length || a.page - b.page); found.push(...byPage[0].found); }
+  if (!job && byPage.length) return { found, photo, text: all, byPage, chosen: byPage[0].page };
+  } else {
+    await needReader(); say("Reading the photo… a few seconds.");
+    photo = await readPhoto(file); const img = await imageOf(file), pr = ocrPrep(img, img.naturalWidth, img.naturalHeight), o = await ocrRun(pr.url, job);
+    all = o.text; add(pick(job ? K.rowsFromBoxes(tsvWords(o.tsv), pr.w) : null, o.text), null);
+  }
+  return { found, photo, text: all, byPage };
+}
+function docDialog(kind) {
+  const job = kind === "job";
+  const T = job ? { h: "Read the job order", note: "A photo of the job order (flat, filling the screen, no glare) or its PDF. The phone reads it – nothing is sent anywhere.", what: "job order" }
+    : { h: "Read from photo", note: "Certificate, reel label or rope tag: flat, filling the screen, no glare – or the certificate's PDF. The phone reads it – nothing is sent anywhere.", what: "photo" };
+  let busy = false;
+  const body = (inner) => `<h2>${T.h}</h2><p class="note">${T.note}</p>${inner}`;
+  const ask = () => modal(body(`${SIMD_OK ? "" : `<p class="stop">This phone's browser cannot run the photo reader (it needs WebAssembly SIMD – iPhone iOS 16.4 or later, a current Chrome). A PDF with its own text can still be read; otherwise type the values.</p>`}
+    ${fileBtns("oc_file")}<p id="oc_msg" class="note" role="status"></p>
     <div class="row"><button type="button" id="m-cancel">Cancel</button></div>`), (el) => {
     el.querySelector("#m-cancel").addEventListener("click", closeModal);
-    el.querySelector("#oc_file").addEventListener("change", async (ev) => {
-      const f = ev.target.files && ev.target.files[0]; if (!f || busy) return; busy = true;
-      const msg = el.querySelector("#oc_msg");
-      try {
-        if (!(await caches.match("./vendor/ocr/eng.traineddata.gz")) && !navigator.onLine) throw new Error("The reader is not on this phone yet – open the app once with signal, then try again.");
-        msg.textContent = "Reading the photo… a few seconds.";
-        photo = await readPhoto(f); const t0 = Date.now(); const text = await ocrRead(await ocrPrep(f));
-        found = K.readCertText(text, rec); show(Math.round((Date.now() - t0) / 100) / 10, text);
-      } catch (e) { msg.textContent = (e && /not on this phone/.test(e.message)) ? e.message : "The photo could not be read – take it again, flat and without glare, or type the values."; busy = false; }
+    el.addEventListener("change", async (ev) => {
+      const f = pickedFile(ev, "oc_file"); if (!f || busy) return; busy = true;
+      const msg = el.querySelector("#oc_msg"), say = (t) => { msg.textContent = t; };
+      try { const t0 = Date.now(), r = await readDocument(f, kind, rec, say); show(r, Math.round((Date.now() - t0) / 100) / 10, isPdfFile(f)); }
+      catch (e) { say(e && /not on this phone|cannot run/.test(e.message) ? e.message : `The ${isPdfFile(f) ? "PDF" : "photo"} could not be read – ${isPdfFile(f) ? "try a photo of the page" : "take it again, flat and without glare"}, or type the values.`); busy = false; ev.target.value = ""; }
     });
   });
   // Q-R7 (owner 30-Nov-2026): each value read is shown in its own box with its source line; the engineer taps Accept, or
-  // changes the value first. Nothing is accepted until tapped. The typed boxes on the screen stay for when there is no photo.
-  const show = (secs, text) => { const acc = found.map(() => false);
-    modal(body(`<img class="spimg" src="${photo.data}" alt="">
-    ${found.length ? `<p>Found (read in ${secs} s). Check each against the photo: tap <b>Accept</b>, or change the value first.</p><div class="ocrlist">${found.map((x, i) => `<div class="ocrrow${x.warn ? " warn" : ""}" data-row="${i}">
-      <label class="f"><span class="lab">${esc(x.label)}</span><small>line ${x.line}: '${esc(x.text)}'</small>${x.replaces ? `<small class="amb">replaces ${esc(x.replaces)} – accept only if the photo is right</small>` : ""}${x.warn ? `<small class="amb">${esc(x.warn)}</small>` : ""}${x.field === "d_cert" && !x.warn ? `<small class="amb">confirm it is this rope's</small>` : ""}
-      <span class="in"><input type="text" data-ov="${i}" value="${esc(x.value)}" autocomplete="off" ${["dnom", "d_cert", "grade"].includes(x.field) ? 'inputmode="decimal"' : ""}></span></label>
+  // changes the value first. Nothing is accepted until tapped. The typed boxes on the screen stay for when there is no document.
+  const show = (res, secs, pdf) => { const { found, photo, text, byPage = [] } = res, acc = found.map(() => false), onPage = res.chosen;
+    const others = byPage.filter((b) => b.page !== onPage && b.found.length);
+    modal(body(`<img class="spimg docimg" src="${photo.data}" alt="">${pdf ? `<p class="note">PDF${photo.pages > 1 ? `, ${photo.pages} pages – page 1 shown${photo.pages > photo.read ? `; the first ${photo.read} pages read` : ""}` : ""}.</p>` : ""}
+    ${others.length ? `<div class="pagepick"><p class="amb">Values from page ${onPage} only – this PDF has rope values on other pages too (another certificate?). Use the page of THIS rope:</p>${others.map((b) => `<button type="button" data-usepage="${b.page}">Use page ${b.page} (${b.found.length} values)</button>`).join("")}</div>` : ""}
+    ${found.length ? `<p>Found (read in ${secs} s). Check each against the ${pdf ? "document" : "photo"}: tap <b>Accept</b>, or change the value first.</p><div class="ocrlist">${found.map((x, i) => `<div class="ocrrow${x.warn ? " warn" : ""}" data-row="${i}">
+      <label class="f"><span class="lab">${esc(x.label)}</span><small>${x.page ? `page ${x.page}, ` : ""}line ${x.line}: '${esc(x.text)}'</small>${x.replaces ? `<small class="amb">replaces ${esc(x.replaces)} – accept only if the document is right</small>` : ""}${x.warn ? `<small class="amb">${esc(x.warn)}</small>` : ""}${x.field === "d_cert" && !x.warn ? `<small class="amb">confirm it is this rope's</small>` : ""}
+      <span class="in"><input type="text" data-ov="${i}" value="${esc(x.value)}" autocomplete="off" ${["dnom", "d_cert", "grade", "cert_len", "bf"].includes(x.field) ? 'inputmode="decimal"' : ""}></span></label>
       <button type="button" class="acc" data-acc="${i}" aria-pressed="false">Accept</button></div>`).join("")}</div>`
-      : `<p class="stop">Nothing recognised on this photo.</p><p class="note">Take it again closer, flat, without glare – or type the values.</p>`}
+      : `<p class="stop">Nothing recognised in this ${pdf ? "PDF" : "photo"}.</p><p class="note">${pdf ? "Try a photo of the page" : "Take it again closer, flat, without glare"} – or type the values.</p>`}
     <details><summary>All the text read</summary><pre class="ocrtext">${esc(text)}</pre></details>
-    <div class="row"><button type="button" id="m-again">Take it again</button>${found.length ? `<button type="button" class="p" id="m-use" disabled>Fill in the accepted values</button>` : ""}<button type="button" id="m-cancel">Cancel</button></div>`), (el) => {
+    <div class="row"><button type="button" id="m-again">Another ${pdf ? "file" : "photo"}</button>${found.length ? `<button type="button" class="p" id="m-use" disabled>Fill in the accepted values</button>` : ""}<button type="button" id="m-cancel">Cancel</button></div>`), (el) => {
     const val = (i) => el.querySelector(`[data-ov="${i}"]`).value.trim();
     const upd = () => { found.forEach((_, i) => { const b = el.querySelector(`[data-acc="${i}"]`); b.classList.toggle("on", acc[i]); b.setAttribute("aria-pressed", String(acc[i])); b.textContent = acc[i] ? "✓ Accepted" : "Accept"; });
       const n = acc.filter(Boolean).length, u = el.querySelector("#m-use"); if (u) { u.disabled = !n; u.textContent = n ? `Fill in the ${n} accepted value${n > 1 ? "s" : ""}` : "Fill in the accepted values"; } };
@@ -823,21 +986,23 @@ function ocrDialog() {
     el.addEventListener("input", (ev) => { const t = ev.target.closest("[data-ov]"); if (t && !t.value.trim()) { acc[+t.dataset.ov] = false; upd(); } });
     el.querySelector("#m-cancel").addEventListener("click", closeModal);
     el.querySelector("#m-again").addEventListener("click", () => { busy = false; ask(); });
+    el.querySelectorAll("[data-usepage]").forEach((b) => b.addEventListener("click", () => { const pg = byPage.find((x) => x.page === +b.dataset.usepage); if (pg) show({ ...res, found: pg.found, chosen: pg.page }, secs, pdf); }));
     const u = el.querySelector("#m-use"); if (u) u.addEventListener("click", async () => {
       const use = found.map((x, i) => ({ ...x, used: val(i) })).filter((x, i) => acc[i] && x.used); if (!use.length) return;
-      // the photo is kept as the rope tag / certificate photo of section 1 (not a place on the rope), so Kuzo has the source
+      // a certificate / tag is kept as section 1's rope tag photo (not a place on the rope), so Kuzo has the source; a job order is not kept
       let pid = null;
-      if (K.secCount(rec)) { pid = uid("s"); if (await photoPut(pid, photo.data)) { rec.photos = rec.photos || [];
-        rec.photos.push({ id: pid, sec: 1, kind: "rope_tag", at: "", off: true, note: `read from photo: ${use.map((x) => x.label).join(", ")}`.slice(0, K.PHOTO_NOTE_MAX), has: true, mime: "image/jpeg", width: photo.width, height: photo.height, bytes: photo.bytes, time: stamp() }); } else pid = null; }
+      if (!job && K.secCount(rec)) { pid = uid("s"); if (await photoPut(pid, photo.data)) { rec.photos = rec.photos || [];
+        rec.photos.push({ id: pid, sec: 1, kind: "rope_tag", at: "", off: true, note: `read from ${pdf ? "the certificate PDF" : "photo"}: ${use.map((x) => x.label).join(", ")}`.slice(0, K.PHOTO_NOTE_MAX), has: true, mime: "image/jpeg", width: photo.width, height: photo.height, bytes: photo.bytes, time: stamp() }); } else pid = null; }
       rec.fromPhoto = rec.fromPhoto || {};
-      for (const x of use) { rec[x.field] = x.used; rec.fromPhoto[x.field] = { value: x.used, read: x.value, changed: x.used !== x.value, photo: pid, line: x.line, text: x.text, time: stamp() }; }
-      closeModal(); saveDraft(); draw(); finishMsg(`${use.length} value${use.length > 1 ? "s" : ""} filled from the photo – each shows the line it came from.${pid ? " The photo is kept with the record (Photos)." : ""}`);
+      for (const x of use) { rec[x.field] = x.used; rec.fromPhoto[x.field] = { value: x.used, read: x.value, changed: x.used !== x.value, photo: pid, line: x.line, text: x.text, time: stamp(),
+        ...(job ? { doc: "job_order" } : {}), ...(x.page ? { page: x.page } : {}), from: pdf ? "pdf" : "photo" }; }
+      closeModal(); saveDraft(); draw(); finishMsg(`${use.length} value${use.length > 1 ? "s" : ""} filled from the ${job ? "job order" : pdf ? "certificate PDF" : "photo"} – each shows the line it came from.${pid ? " The picture is kept with the record (Photos)." : ""}`);
     });
     upd();
   }); };
   ask();
 }
-document.addEventListener("click", (e) => { if (e.target.closest("[data-ocr]")) ocrDialog(); });
+document.addEventListener("click", (e) => { if (e.target.closest("[data-ocr]")) docDialog("cert"); if (e.target.closest("[data-jobread]")) docDialog("job"); });
 
 function condDelete(id) {
   const e = (rec.cond || []).find((x) => x.id === id); if (!e) return;
@@ -867,7 +1032,7 @@ function addSection() {
 }
 function removeSection(n) {
   if (n !== K.secCount(rec) || n < 2) return;
-  modal(`<h2>Remove section ${n}?</h2><p>${esc(K.secTitle(rec, n))}: its answers${K.sectionHeads(rec).includes(`s${n}`) ? ", its head and calibration" : ""}, ${K.condOf(rec, n).length} condition entr${K.condOf(rec, n).length === 1 ? "y" : "ies"} and ${K.photosOf(rec, n).length} photo${K.photosOf(rec, n).length === 1 ? "" : "s"}${n === 2 ? " (and section 1's name and direction, asked with it)" : ""} are removed from this record when it is saved again.</p>
+  modal(`<h2>Remove section ${n}?</h2><p>${esc(K.secTitle(rec, n))}: its answers${K.sectionHeads(rec).includes(`s${n}`) ? ", its head and calibration" : ""}, ${K.condOf(rec, n).length} condition entr${K.condOf(rec, n).length === 1 ? "y" : "ies"}, ${K.photosOf(rec, n).length} photo${K.photosOf(rec, n).length === 1 ? "" : "s"} and ${K.scanFilesOf(rec).filter((x) => x.sec === n).length} scan file(s)${n === 2 ? " (and section 1's name and direction, asked with it)" : ""} are removed from this record when it is saved again.</p>
     <div class="row"><button type="button" id="m-cancel">Keep it</button><button type="button" class="p" id="m-go">Remove</button></div>`, (el) => {
     el.querySelector("#m-cancel").addEventListener("click", closeModal);
     el.querySelector("#m-go").addEventListener("click", () => {
@@ -877,6 +1042,7 @@ function removeSection(n) {
       if (rec.ovr) delete rec.ovr[`airs${n}`];
       for (const e of K.condOf(rec, n)) for (const ph of e.photos || []) photoDel(ph.id);
       for (const ph of K.photosOf(rec, n)) photoDel(ph.id); rec.photos = (rec.photos || []).filter((x) => x.sec !== n);
+      for (const f of K.scanFilesOf(rec).filter((x) => x.sec === n)) scanDel(f.id); rec.scanFiles = K.scanFilesOf(rec).filter((x) => x.sec !== n);     // 1.11.0
       rec.cond = (rec.cond || []).filter((e) => e.sec !== n); rec.nsec = n - 1;
       closeModal(); screens = SCREENS(rec); cur = screens.findIndex((x) => x.id === `cond${n - 1}`); saveDraft(); draw(); scrollTo(0, 0);
     });
@@ -907,6 +1073,8 @@ async function recFiles(r, when) {
     { name: K.kuzoFileName(r, when), text: JSON.stringify(K.kuzoRecord(r, `${V.version}`, ph), null, 1), type: "application/json" }];
   if (ph) for (const e of r.cond || []) for (const p of e.photos || []) if (ph[p.id]) files.push({ name: K.photoFileName(r, e, p), text: dataBytes(ph[p.id]), type: "image/jpeg" });
   if (ph) for (const p of r.photos || []) if (ph[p.id]) files.push({ name: K.sitePhotoFileName(r, p), text: dataBytes(ph[p.id]), type: "image/jpeg" });
+  // 1.11.0 A3: each scan file, named as the Kuzo file lists it
+  for (const f of K.scanFilesOf(r).filter((x) => x.sec <= K.secCount(r))) { const b = await scanGet(f.id); if (b) files.push({ name: K.scanFileName(r, f), text: b, type: "application/octet-stream" }); }
   return files;
 }
 // R4 (owner 30-Nov-2026): the Kuzo file just written joins the record's chain (file name, saved_at, SHA-256); the next
@@ -927,7 +1095,10 @@ function store(r) {
   if (i >= 0) records[i] = kept; else records.unshift(kept);
   return { name: K.fileName(r, now), kname: K.kuzoFileName(r, now), when: now, replaced: i >= 0, ok: keep(STORE, records) };
 }
-function finishMsg(t) { document.querySelectorAll(".nextrow").forEach((x) => x.remove()); $("#msg").textContent = t; $("#msg").hidden = false; $("#msg").scrollIntoView({ block: "center" }); }
+let msgOn = null;     // the screen a message was given on (1.11.0 F4: it goes when the engineer moves to another screen)
+function finishMsg(t) { document.querySelectorAll(".nextrow").forEach((x) => x.remove()); $("#msg").textContent = t; $("#msg").hidden = false; msgOn = screens[cur] && !$("#form").hidden ? screens[cur].id : null; $("#msg").scrollIntoView({ block: "center" }); }
+// a short note at the bottom of the screen (e.g. the register opened from the first-open box)
+function toast(t) { const d = document.createElement("div"); d.className = "toast"; d.setAttribute("role", "status"); d.textContent = t; document.body.append(d); setTimeout(() => d.remove(), 5000); }
 function beforeSave(go) {
   const all = probs(), open = K.unresolved(all, rec), notDone = screens.findIndex((_, i) => i !== cur && !stepDone(i));
   if (notDone >= 0 && !open.length) { modal(`<h2 class="t-red">Not finished</h2><p>${esc(screens[notDone].title)} is not complete.</p><div class="row"><button type="button" class="p" data-go-s="${esc(screens[notDone].id)}">Go to it</button></div>`); return; }
@@ -938,8 +1109,9 @@ function beforeSave(go) {
     const g = el.querySelector("#m-go"); if (g) g.addEventListener("click", () => { closeModal(); go(); });
   });
 }
-const secWords = (r) => { const pf = K.previousFiles(r).length, ph = (r.cond || []).reduce((t, e) => t + (e.photos || []).length, 0) + (r.photos || []).length;
-  return `${K.secCount(r) > 1 ? ` The Kuzo file holds all ${K.secCount(r)} sections of this rope.` : ""}${pf ? ` It names the ${pf} file${pf > 1 ? "s" : ""} saved before it (same record) – open the newest file in Kuzo.` : ""}${ph ? ` ${ph} photo${ph > 1 ? "s" : ""} given as .jpg too.` : ""}`; };
+const photoCount = (r) => (r.cond || []).reduce((t, e) => t + (e.photos || []).length, 0) + (r.photos || []).length;     // 1.11.0 F7: one count everywhere
+const secWords = (r) => { const pf = K.previousFiles(r).length, ph = photoCount(r), sf = K.scanFilesExport(r).length;
+  return `${K.secCount(r) > 1 ? ` The Kuzo file holds all ${K.secCount(r)} sections of this rope.` : ""}${pf ? ` It names the ${pf} file${pf > 1 ? "s" : ""} saved before it (same record) – open the newest file in Kuzo.` : ""}${ph ? ` ${ph} photo${ph > 1 ? "s" : ""} given as .jpg too.` : ""}${sf ? ` ${sf} scan file${sf > 1 ? "s" : ""} given too, under the basic unit's own names (section and pass in the Kuzo file).` : ""}`; };
 // after Save / Share: what to do next, as buttons (UI check 1.5)
 function afterSave() {
   $("#save").textContent = "Save again";
@@ -948,7 +1120,7 @@ function afterSave() {
   $("#msg").after(d);
 }
 document.addEventListener("click", (e) => {
-  if (e.target.closest("[data-done]")) { document.querySelectorAll(".nextrow").forEach((x) => x.remove()); home(); }
+  if (e.target.closest("[data-done]")) { document.querySelectorAll(".nextrow").forEach((x) => x.remove()); const d = load(DRAFT, null); if (d && d.rec && rec && d.rec.id === rec.id && records.some((x) => x.id === rec.id)) keep(DRAFT, null); home(); }     // 1.11.0 F3: Done after a save - nothing left to continue
   if (e.target.closest("[data-secadd-saved]")) { document.querySelectorAll(".nextrow").forEach((x) => x.remove()); const r = records.find((x) => x.id === rec.id); if (r) startSection(K.migrate(r)); }
 });
 $("#save").addEventListener("click", () => beforeSave(async () => {
@@ -958,7 +1130,7 @@ $("#save").addEventListener("click", () => beforeSave(async () => {
 $("#share").addEventListener("click", () => beforeSave(async () => {
   const s = store(rec), files = await recFiles(rec, s.when); chainAdd(rec, files); saveDraft();
   const how = await shareFiles(files, `Rope record ${s.name}`);
-  finishMsg(`Saved on this phone${s.replaced ? " (the earlier copy was replaced)" : ""}. ${how === "shared" ? "CSV and Kuzo file sent to the share sheet." : how === "cancelled" ? "Sharing cancelled." : "Sharing is not available here – the CSV and the Kuzo file were downloaded instead."}${secWords(rec)}`); afterSave();
+  finishMsg(`Saved on this phone${s.replaced ? " (the earlier copy was replaced)" : ""}. ${how === "shared" ? "CSV, Kuzo file and the other files sent to the share sheet." : how === "cancelled" ? "Sharing cancelled." : "Sharing is not available here – the CSV and the Kuzo file were downloaded instead."}${secWords(rec)}`); afterSave();
 }));
 
 // ---------------- QR for Kuzo (schema "x-qr") ----------------
@@ -1010,12 +1182,13 @@ function home() {
   $("#home").hidden = false; $("#about").hidden = true; $("#form").hidden = true; $("#bar").hidden = true; $("#msg").hidden = true; $("#probs").hidden = true;
   $("#where").textContent = "Acumen MRT – site checklist";
   let d = load(DRAFT, null);
-  const strip = (r) => JSON.stringify({ ...r, reach: 0, savedAt: 0, mode: 0 });
+  // 1.11.0 F3: compared with the keys in one order (a section save kept "mode" in another place, so "Continue" showed)
+  const strip = (r) => { const x = { ...r }; for (const k of ["reach", "savedAt", "mode", "appVersion", "kzChain"]) delete x[k]; const o = (v) => (Array.isArray(v) ? v.map(o) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, o(v[k])])) : v); return JSON.stringify(o(x)); };
   if (d && d.rec && d.rec.id) { const s = records.find((x) => x.id === d.rec.id); if (s && strip(s) === strip(d.rec)) d = null; }
   $("#cont").hidden = !(d && d.rec);
   if (d && d.rec) $("#cont").textContent = `Continue: ${d.rec.type === "reference" ? d.rec.ref || "reference rope" : [d.rec.jobno, d.rec.position].filter(Boolean).join(" – ") || "site rope"}${d.rec.mode ? ` – section ${d.rec.mode}` : ""}`;
   $("#list").innerHTML = records.length ? records.map((r, i) => `<li><div><b>${esc(r.type === "reference" ? r.ref : [r.jobno, r.position].filter(Boolean).join(" – "))}</b>
-    <small>${esc(r.type === "reference" ? "Reference rope" : "Site rope")} · ${esc(r.date)} · ${esc(r.engineer)} · ${esc(r.dnom)} mm${K.secCount(r) > 1 ? ` · ${K.secCount(r)} sections` : ""}${(r.cond || []).length ? ` · ${r.cond.length} condition entr${r.cond.length > 1 ? "ies" : "y"}` : ""}${(r.photos || []).length ? ` · ${r.photos.length} photo${r.photos.length > 1 ? "s" : ""}` : ""}</small></div>
+    <small>${esc(r.type === "reference" ? "Reference rope" : "Site rope")} · ${esc(r.date)} · ${esc(r.engineer)} · ${esc(r.dnom)} mm${K.secCount(r) > 1 ? ` · ${K.secCount(r)} sections` : ""}${(r.cond || []).length ? ` · ${r.cond.length} condition entr${r.cond.length > 1 ? "ies" : "y"}` : ""}${photoCount(r) ? ` · ${photoCount(r)} photo${photoCount(r) > 1 ? "s" : ""}` : ""}${K.scanFilesOf(r).length ? ` · ${K.scanFilesOf(r).length} scan file${K.scanFilesOf(r).length > 1 ? "s" : ""}` : ""}</small></div>
     <span class="rb"><button type="button" data-edit="${i}">Edit</button>${K.canAddSection(r) ? `<button type="button" data-addsec="${i}">Add section</button>` : ""}<button type="button" data-csv="${i}">Files</button><button type="button" data-share="${i}">Share</button><button type="button" data-qr="${i}">QR for Kuzo</button></span></li>`).join("")
     : "<li class='none'>No records on this phone yet.</li>";
   $("#all").hidden = !records.length;
@@ -1027,13 +1200,13 @@ function about() {
   const P = K.PROCEDURE;
   $("#aboutBody").innerHTML = `<p><b>Rope Record Checklist ${esc(V.version)}</b> · ${esc(V.date)}</p>${TEST_BUILD ? `<p class="stop">${esc(TEST_BUILD)}</p>` : ""}
     <dl class="about"><dt>Procedure followed</dt><dd>${esc(P.doc)}<br><small>${esc(P.file)}<br>SHA-256 ${esc(P.sha256)}</small></dd>
-    <dt>LF threshold</dt><dd>Recorded as entered, not checked by Rope Record; Kuzo checks it (owner's ruling D5, 24-Nov-2026). Rule set: ${esc(K.LF_RULESETS[K.LF_RULESET].name)}</dd>
-    <dt>Kuzo link</dt><dd>Save and Share give the CSV and a .kuzo.json file (rope-record-schema-v1); "QR for Kuzo" shows the same record as QR codes.</dd>
+    <dt>LF threshold</dt><dd>Recorded as entered, not checked by Rope Record; Kuzo checks it. Rule set: ${esc(K.LF_RULESETS[K.LF_RULESET].name)}</dd>
+    <dt>Kuzo link</dt><dd>Save and Share give the CSV, a .kuzo.json file (rope-record-schema-v1), the photos and the scan files; "QR for Kuzo" shows the same record as QR codes (without photos or scan files).</dd>
     <dt>Equipment register on this phone</dt><dd>${reg.status === "open" ? `Open – ${esc(regDoc())}. Head model, serial and basic unit are filled in from it.<br><button type="button" class="wide" data-regforget="1">Forget the passcode on this phone</button>`
       : reg.status === "none" ? "Not in this version – head serial and basic unit are typed from the plates." : `${reg.status === "stale" ? "The company passcode has changed – type the new one." : "Locked – type the company passcode once."}${regBox()}`}</dd>
     ${K.SOURCES.map(([a, b]) => `<dt>${esc(a)}</dt><dd>${esc(b)}</dd>`).join("")}</dl>
     <p class="note">Records stay on this phone. This is a site checklist, not a report. Files for Kuzo keep the name "Rope Record" (rope-record-schema-v1).</p>
-    <p class="note">© 2026 Acumen Safety – for Acumen MRT engineers. Open-source parts (QR code generator, Tesseract.js text reader): their terms are in the app's vendor/ folder.</p>`;
+    <p class="note">© 2026 Acumen Safety – for Acumen MRT engineers. Open-source parts (QR code generator, Tesseract.js text reader, pdf.js PDF reader): their terms are in the app's vendor/ folder.</p>`;
   scrollTo(0, 0);
 }
 $("#newsite").addEventListener("click", newRecord);
@@ -1059,8 +1232,20 @@ addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferred = 
 $("#install").addEventListener("click", async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; $("#install").hidden = true; });
 addEventListener("appinstalled", () => { $("#install").hidden = true; });
 
+// 1.11.0 F5 (review Q3, not ruled yet): no working text on any screen - "owner's ruling D2", "Owner's answer 30-Nov-2026 (…)",
+// "(owner 27-Nov-2026)" and the like are taken out of what is drawn (cards, sources, pop-ups, About, the calculator); they
+// stay in the code, the CSV and the Kuzo file. Typed boxes and the text read from a document are never touched.
+const WORK_RE = K.WORK_RE, scrubText = K.scrubWork;
+function scrub(root) {
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.parentElement && n.parentElement.closest("textarea, input, .ocrtext, .typed") ? NodeFilter.FILTER_REJECT : WORK_RE.test(n.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP) });
+  const ns = []; while (w.nextNode()) ns.push(w.currentNode); for (const n of ns) { const t = scrubText(n.nodeValue); if (t !== n.nodeValue) n.nodeValue = t; }
+}
+new MutationObserver((ms) => { for (const m of ms) { if (m.type === "characterData") { if (m.target.parentElement) scrub(m.target.parentElement); } else for (const n of m.addedNodes) if (n.nodeType === 1) scrub(n); else if (n.nodeType === 3 && n.parentElement) scrub(n.parentElement); } })
+  .observe(document.body, { childList: true, subtree: true, characterData: true });
+scrub(document.body);
+
 $("#ver").textContent = `Rope Record Checklist version ${V.version} · ${V.date}`;   // 1.8.0 item 6: no "copy" / "held" wording on screen
 records = load(STORE, []); if (!Array.isArray(records)) records = []; records = records.map(K.migrate);
 home();
-loadRegister().then(() => { if (rec && !$("#form").hidden) draw(); });
+loadRegister().then(() => { if (rec && !$("#form").hidden) draw(); document.dispatchEvent(new CustomEvent("rr:reg")); regFirstAsk(); });
 if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
